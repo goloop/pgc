@@ -347,6 +347,23 @@ func TestIntegrationGenerateRemovesStaleFiles(t *testing.T) {
 	if err := run([]string{"check", "-c", cfgPath}); err != nil {
 		t.Fatalf("check right after generate: %v", err)
 	}
+	// The generated lock must support CI without a database.
+	t.Setenv("PGC_DATABASE_URL", "")
+	t.Setenv("DATABASE_URL", "")
+	if err := run([]string{"check", "-c", cfgPath}); err != nil {
+		t.Fatalf("offline check: %v", err)
+	}
+	if err := run([]string{"generate", "-c", cfgPath}); err != nil {
+		t.Fatalf("offline generate: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "one.sql"), []byte("-- name: One :one\nSELECT 3 AS n;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"check", "-c", cfgPath}); err == nil {
+		t.Fatal("offline check accepted changed SQL against the recorded lock")
+	}
+	t.Setenv("PGC_DATABASE_URL", dsn)
+
 	os.Remove(filepath.Join(dir, "one.sql"))
 	if err := run([]string{"check", "-c", cfgPath}); err == nil {
 		t.Fatal("check passed with a stale generated file")

@@ -675,3 +675,5 @@ refuses one larger than 64 MiB; rows a migration returns are read and dropped.
 
 Fix parameter names, generated code, schema verification and migration checks.
 See [CHANGELOG.md](CHANGELOG.md) for details and regeneration notes.
+
+Set `PGC_DATABASE_URL` to run the integration suite against a disposable PostgreSQL server. It creates temporary databases and checks migrations, online locking and offline generation from committed snapshots. The GitHub workflow runs those paths on PostgreSQL 17.

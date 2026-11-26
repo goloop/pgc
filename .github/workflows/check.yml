@@ -1,0 +1,33 @@
+name: Check
+on:
+  push:
+    branches: [v1, master]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: pgc-test
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+        ports:
+          - 5432/tcp
+    env:
+      GOWORK: 'off'
+      PGC_DATABASE_URL: postgres://postgres:pgc-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet -mod=readonly ./...
+      - run: go test -mod=readonly -race -count=1 ./...
