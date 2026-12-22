@@ -60,6 +60,12 @@ export PGC_DATABASE_URL="postgres://user:pass@localhost:5432/app?sslmode=disable
 pgc generate
 ```
 
+For a local Unix socket, omit the network host and give the socket directory:
+
+```shell
+export PGC_DATABASE_URL="postgres://user:pass@/app?host=/run/postgresql&sslmode=disable"
+```
+
 Use the result like hand-written code, because it looks like hand-written
 code:
 

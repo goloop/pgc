@@ -67,6 +67,17 @@ URL з'єднання береться з `PGC_DATABASE_URL` (або `DATABASE_U
 postgres://user:password@host:5432/dbname?sslmode=disable
 ```
 
+Для локального Unix-сокета передайте в `host` абсолютний шлях до його каталогу.
+Параметр `port` за замовчуванням дорівнює 5432 і вибирає файл `.s.PGSQL.5432`.
+Захистіть каталог правами файлової системи. Для Unix-сокета допустимі
+`sslmode=disable` або типовий `prefer`. Обов'язковий TLS і явно вказаний
+кореневий сертифікат повертають помилку. Задавайте один хост і один порт.
+Автоматичного переходу на TCP чи інший хост немає.
+
+```shell
+export PGC_DATABASE_URL="postgres://user:pass@/app?host=/run/postgresql&sslmode=disable"
+```
+
 `sslmode` приймає `disable`, `prefer` (за замовчуванням), `require`,
 `verify-ca` і `verify-full`. Продакшен-база зазвичай підписує серверний
 сертифікат власним центром сертифікації і видає файл CA; вкажи його в

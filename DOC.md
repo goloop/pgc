@@ -66,6 +66,17 @@ repository:
 postgres://user:password@host:5432/dbname?sslmode=disable
 ```
 
+For a Unix-domain socket, supply an absolute socket directory in `host`.
+The optional `port` parameter defaults to 5432 and selects the socket file
+`.s.PGSQL.5432`. Use a directory protected by filesystem permissions.
+Unix sockets accept `sslmode=disable` or the default `prefer`. Modes that
+require TLS and explicit TLS roots return an error. Specify only one host
+and one port. There is no automatic TCP fallback or multi-host selection.
+
+```shell
+export PGC_DATABASE_URL="postgres://user:pass@/app?host=/run/postgresql&sslmode=disable"
+```
+
 `sslmode` accepts `disable`, `prefer` (default), `require`, `verify-ca`
 and `verify-full`. A production database usually signs its server
 certificate with its own authority and hands out the CA file; point

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -14,8 +15,8 @@ import (
 // Config holds everything needed to reach one PostgreSQL server. Build it
 // with ParseURL; the zero value is not usable.
 type Config struct {
-	Host     string // host name or IP, defaults to localhost
-	Port     string // TCP port, defaults to 5432
+	Host     string // host name, IP or absolute socket directory
+	Port     string // server port, defaults to 5432
 	User     string
 	Password string
 	Database string // defaults to the user name, like the server does
@@ -39,7 +40,7 @@ type Config struct {
 //
 //	postgres://user:password@host:5432/dbname?sslmode=disable
 //
-// The query parameters understood are sslmode (disable, prefer - the
+// The query parameters understood are host, port, sslmode (disable, prefer - the
 // default -, require, verify-ca, verify-full), sslrootcert and
 // connect_timeout. A parameter that asks for a protection pgc does not
 // provide - client certificates, channel_binding=require, a revocation list,
@@ -81,6 +82,29 @@ func ParseURL(dsn string) (Config, error) {
 	if p := u.Port(); p != "" {
 		cfg.Port = p
 	}
+	// A socket path is expressed as ?host=/run/postgresql. Ambiguous
+	// destinations must never silently connect to a different server.
+	if len(query["host"]) > 1 || len(query["port"]) > 1 || len(query["sslmode"]) > 1 || query.Has("hostaddr") {
+		return Config{}, errors.New("pgwire: a single connection target and sslmode are required")
+	}
+	if query.Has("host") {
+		h := query.Get("host")
+		if u.Hostname() != "" || h == "" || strings.ContainsAny(h, ",\x00\r\n") || (!path.IsAbs(h) && strings.Contains(h, "/")) {
+			return Config{}, errors.New("pgwire: invalid or conflicting host")
+		}
+		cfg.Host = h
+	}
+	if query.Has("port") {
+		if u.Port() != "" {
+			return Config{}, errors.New("pgwire: conflicting port")
+		}
+		cfg.Port = query.Get("port")
+	}
+	port, err := strconv.ParseUint(cfg.Port, 10, 16)
+	if err != nil || port == 0 {
+		return Config{}, errors.New("pgwire: invalid port")
+	}
+	cfg.Port = strconv.FormatUint(port, 10)
 	if u.User != nil {
 		cfg.User = u.User.Username()
 		cfg.Password, _ = u.User.Password()
@@ -100,6 +124,12 @@ func ParseURL(dsn string) (Config, error) {
 		}
 	}
 	cfg.SSLRootCert = query.Get("sslrootcert")
+	if cfg.network() == "unix" {
+		if cfg.SSLRootCert != "" || (cfg.SSLMode != "prefer" && cfg.SSLMode != "disable") {
+			return Config{}, errors.New("pgwire: TLS is unavailable on Unix sockets")
+		}
+		cfg.SSLMode = "disable"
+	}
 	if v := query.Get("connect_timeout"); v != "" {
 		secs, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || secs < 0 || secs > math.MaxInt64/int64(time.Second) {
@@ -142,7 +172,17 @@ func refuseUnsupported(query url.Values) error {
 	return nil
 }
 
-// addr returns the host:port dial target.
-func (c Config) addr() string {
+func (c Config) network() string {
+	if path.IsAbs(c.Host) {
+		return "unix"
+	}
+	return "tcp"
+}
+
+// Address returns the TCP endpoint or the socket used by both startup and Cancel.
+func (c Config) Address() string {
+	if c.network() == "unix" {
+		return path.Join(c.Host, ".s.PGSQL."+c.Port)
+	}
 	return net.JoinHostPort(c.Host, c.Port)
 }

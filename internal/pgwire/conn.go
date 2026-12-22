@@ -124,7 +124,7 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 	}
 
 	d := net.Dialer{}
-	raw, err := d.DialContext(ctx, "tcp", cfg.addr())
+	raw, err := d.DialContext(ctx, cfg.network(), cfg.Address())
 	if err != nil {
 		return nil, fmt.Errorf("pgwire: dial: %w", err)
 	}
@@ -209,7 +209,7 @@ func (c *Conn) Cancel(ctx context.Context) error {
 	defer cancel()
 
 	d := net.Dialer{}
-	raw, err := d.DialContext(ctx, "tcp", c.cfg.addr())
+	raw, err := d.DialContext(ctx, c.cfg.network(), c.cfg.Address())
 	if err != nil {
 		return fmt.Errorf("pgwire: cancel: %w", err)
 	}

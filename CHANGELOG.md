@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Use an absolute `host` directory in the connection URL for PostgreSQL Unix
+  sockets. Queries and cancellations use the same endpoint. Ambiguous targets
+  and TLS requirements that cannot be met locally are rejected.
+
 ## [1.0.4] - 2026-11-26
 
 Run the integration suite with PostgreSQL and check offline generation from the recorded lock.

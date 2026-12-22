@@ -21,7 +21,6 @@ import (
 	"flag"
 	"fmt"
 	iofs "io/fs"
-	"net"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -480,7 +479,7 @@ func dialTarget(dsn string) (*pgwire.Conn, string, error) {
 		return nil, "", err
 	}
 	target := fmt.Sprintf("%s@%s/%s (from %s)",
-		cfg.User, net.JoinHostPort(cfg.Host, cfg.Port), cfg.Database, source)
+		cfg.User, cfg.Address(), cfg.Database, source)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	conn, err := pgwire.Dial(ctx, cfg)
