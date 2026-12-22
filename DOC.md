@@ -193,6 +193,43 @@ Give that role the DDL rights it needs and no more, keep it apart from the
 role the application runs as, and protect `public.pgc_migrations` from writes
 by anyone else.
 
+### Embedded migrations
+
+Build a release containing the same SQL files as the CLI. Select the
+directory with `fs.Sub`. Only `.sql` files directly inside it are read.
+
+```go
+import (
+    "context"
+    "embed"
+    "io/fs"
+
+    "github.com/goloop/pgc/migrate"
+)
+
+//go:embed db/migrations/*.sql
+var assets embed.FS
+
+func upgrade(ctx context.Context, dsn string) error {
+    source, err := fs.Sub(assets, "db/migrations")
+    if err != nil {
+        return err
+    }
+    _, err = migrate.Apply(ctx, dsn, source, migrate.Options{})
+    return err
+}
+```
+
+`migrate.Status(ctx, dsn, source)` reads history without creating a table.
+`Apply` opens its own session, waits up to ten minutes for the advisory
+lock by default and rejects changed or missing files. Set
+`Options.LockTimeout` to bound the lock wait, or set a context deadline
+for the run. After an interrupted commit, check status before retrying.
+The result may include files already committed when a later file failed.
+Use the CLI to resolve a partially applied no-transaction file. Keep the
+original SQL files for operations and include every applied file in each
+subsequent release.
+
 ## Generating without a database
 
 Types come from a live PostgreSQL: every statement is prepared and described

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -131,8 +132,13 @@ type row struct {
 // pgc's transaction, a half-finished no-transaction file, and - unless
 // opts.AllowDrift - an applied file that changed or disappeared all stop the
 // run before the first pending file.
-func Run(db DB, dir string, opts Options) (res *Result, err error) {
-	files, err := readDir(dir)
+func Run(db DB, dir string, opts Options) (*Result, error) {
+	return RunFS(db, os.DirFS(dir), opts)
+}
+
+// RunFS uses the same validation, bookkeeping and advisory lock as Run.
+func RunFS(db DB, source fs.FS, opts Options) (res *Result, err error) {
+	files, err := readFiles(source)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +235,12 @@ func dirtyError(m Migration) error {
 // database pgc has never migrated every file is pending, and no table is
 // created.
 func Status(db DB, dir string) ([]Migration, error) {
-	files, err := readDir(dir)
+	return StatusFS(db, os.DirFS(dir))
+}
+
+// StatusFS compares the contents of the file system root with the history.
+func StatusFS(db DB, source fs.FS) ([]Migration, error) {
+	files, err := readFiles(source)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +308,7 @@ func Resolve(db DB, dir, name, outcome string) error {
 // already describe - the way onto pgc migrate for an existing database. It
 // only writes to an empty history, and records the files' real checksums.
 func Baseline(db DB, dir, through string) ([]string, error) {
-	files, err := readDir(dir)
+	files, err := readFiles(os.DirFS(dir))
 	if err != nil {
 		return nil, err
 	}
@@ -568,8 +579,11 @@ func readHistory(db DB) (map[string]row, error) {
 }
 
 // readDir reads every .sql file of dir, in name order.
-func readDir(dir string) ([]file, error) {
-	entries, err := os.ReadDir(dir)
+func readFiles(source fs.FS) ([]file, error) {
+	if source == nil {
+		return nil, errors.New("migrate: nil file system")
+	}
+	entries, err := fs.ReadDir(source, ".")
 	if err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -578,7 +592,10 @@ func readDir(dir string) ([]file, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if !fs.ValidPath(e.Name()) || strings.Contains(e.Name(), "/") {
+			return nil, fmt.Errorf("migrate: invalid file name %q", e.Name())
+		}
+		content, err := fs.ReadFile(source, e.Name())
 		if err != nil {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}

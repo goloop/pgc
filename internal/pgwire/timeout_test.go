@@ -78,3 +78,28 @@ func TestOpTimeoutDisabled(t *testing.T) {
 		t.Fatalf("rows = %v", rows)
 	}
 }
+
+func TestAbortBlockedQuery(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	c := &Conn{conn: client, r: bufio.NewReader(client), w: bufio.NewWriter(client)}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Query("SELECT 1")
+		done <- err
+	}()
+	var tag [1]byte
+	server.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := server.Read(tag[:]); err != nil || tag[0] != 'Q' {
+		t.Fatal("query never started", err)
+	}
+	c.Abort()
+	select {
+	case err := <-done:
+		if err == nil || c.Close() != nil {
+			t.Fatal("query succeeded or connection stayed open")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("query blocked after abort")
+	}
+}

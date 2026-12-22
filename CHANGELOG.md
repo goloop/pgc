@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Apply and inspect migrations from a trusted `fs.FS` with the new
+  `github.com/goloop/pgc/migrate` package. Embedded migrations share the
+  CLI's validation, lock and history table.
 - Use an absolute `host` directory in the connection URL for PostgreSQL Unix
   sockets. Queries and cancellations use the same endpoint. Ambiguous targets
   and TLS requirements that cannot be met locally are rejected.

@@ -119,6 +119,12 @@ silently repeated. In CI, `pgc check` fails when the generated package no
 longer matches its queries, and `pgc migrate status` when the migration
 history needs attention.
 
+**Ship migrations inside your Go binary.** The
+[`migrate` package](DOC.md#embedded-migrations) reads a trusted `fs.FS`.
+Pass a directory inside an `embed.FS` to `migrate.Apply` or
+`migrate.Status`. The library and CLI use the same checksums, transactions,
+advisory lock and history, so you can switch between them.
+
 **Generating needs a database only once.** `pgc generate` records what the
 server said in `pgc.lock.json`; commit it, and every later run without a
 database URL generates the identical package from that record - a fresh clone,

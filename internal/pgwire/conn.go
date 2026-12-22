@@ -21,7 +21,7 @@ import (
 const opTimeout = 30 * time.Second
 
 // Conn is one authenticated connection to a PostgreSQL backend.
-// It is not safe for concurrent use; pgc drives it from a single goroutine.
+// Drive it from a single goroutine. Only Cancel and Abort may interrupt it.
 type Conn struct {
 	conn net.Conn
 	r    *bufio.Reader
@@ -193,6 +193,17 @@ func (c *Conn) Close() error {
 	c.send('X', nil)
 	c.w.Flush()
 	return c.conn.Close()
+}
+
+// Abort interrupts a blocked request if cancellation did not reach the
+// server. Only touch the transport here. The request's goroutine owns
+// protocol state and must still call Close when it returns.
+func (c *Conn) Abort() {
+	socket := c.conn
+	if secure, ok := socket.(*tls.Conn); ok {
+		socket = secure.NetConn()
+	}
+	_ = socket.Close()
 }
 
 // Cancel asks the server to abandon whatever this connection is running,
