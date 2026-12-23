@@ -653,7 +653,7 @@ Most jobs need no database at all - they generate from the committed
 `pgc.lock.json`:
 
 ```sh
-go install github.com/goloop/pgc@v1.0.3   # pin the tool (and pin Go in CI)
+go install github.com/goloop/pgc@v1.1.0   # pin the tool (and pin Go in CI)
 pgc check              # fails when the committed package differs from the queries
 ```
 
@@ -662,7 +662,7 @@ One job should have a database, to prove the record is still true:
 ```sh
 docker run -d --name ci-pg -e POSTGRES_PASSWORD=ci -p 5432:5432 postgres:17-alpine
 export PGC_DATABASE_URL="postgres://postgres:ci@localhost:5432/postgres?sslmode=disable"
-go install github.com/goloop/pgc@v1.0.3
+go install github.com/goloop/pgc@v1.1.0
 pgc migrate
 pgc migrate status     # fails when the history needs attention
 pgc verify             # fails when pgc.lock.json and the schema disagree
@@ -719,9 +719,9 @@ with `INSERT` or a server-side `COPY ... FROM 'file'`; `COPY ... TO STDOUT`
 output is discarded. pgc reads query results only for its own lookups and
 refuses one larger than 64 MiB; rows a migration returns are read and dropped.
 
-## Release v1.0.3
+## Release v1.1.0
 
-Fix parameter names, generated code, schema verification and migration checks.
-See [CHANGELOG.md](CHANGELOG.md) for details and regeneration notes.
+Apply migrations from an embedded file system and connect through Unix sockets.
+See [CHANGELOG.md](CHANGELOG.md) for details.
 
 Set `PGC_DATABASE_URL` to run the integration suite against a disposable PostgreSQL server. It creates temporary databases and checks migrations, online locking and offline generation from committed snapshots. The GitHub workflow runs those paths on PostgreSQL 17.

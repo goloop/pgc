@@ -22,7 +22,7 @@ pgc is stable from v1: the commands and their exit codes, `pgc.json`, the
 `pgc.lock.json` format, the migration history table, the connection URL and the
 shape of the generated code do not change incompatibly within v1. The
 "Compatibility" section of [DOC.md](DOC.md#compatibility) spells out what that
-covers. Pin the version in CI (`@v1.0.3` rather than `@latest`).
+covers. Pin the version in CI (`@v1.1.0` rather than `@latest`).
 
 Building from source requires Go 1.24 or newer. Prebuilt binaries for
 Linux, macOS and Windows are attached to the
@@ -169,7 +169,7 @@ PGC_DATABASE_URL="postgres://postgres:test@127.0.0.1:55432/postgres?sslmode=disa
 
 MIT - see [LICENSE](LICENSE).
 
-## Release v1.0.3
+## Release v1.1.0
 
-Fix parameter names, generated code, schema verification and migration checks.
-See [CHANGELOG.md](CHANGELOG.md) for details and regeneration notes.
+Apply migrations from an embedded file system and connect through Unix sockets.
+See [CHANGELOG.md](CHANGELOG.md) for details.
