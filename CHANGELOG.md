@@ -208,7 +208,7 @@ Patch release: a parameter named like the generated method body compiles.
 ### Fixed
 - A query parameter named `q`, `ctx`, `row`, `rows`, `res`, `err` or `arg`
   used to shadow the receiver or a local of the generated method
-  (`func (q *Queries) F(ctx context.Context, q *string)` — "q redeclared in
+  (`func (q *Queries) F(ctx context.Context, q *string)` - "q redeclared in
   this block"). Such a parameter now gets a trailing underscore, the same way
   a Go keyword does.
 
