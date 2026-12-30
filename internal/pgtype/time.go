@@ -75,6 +75,89 @@ func parseTime(id uint32, s string) (time.Time, error) {
 	return t.Add(-time.Duration(offset) * time.Second), nil
 }
 
+// quickTime reads the layout the server uses for almost every value: a
+// four-digit year, up to six fractional digits and a whole-hour offset.
+// It declines anything else, valid or not, and parseTime decides.
+func quickTime(id uint32, p []byte) (time.Time, bool) {
+	if len(p) < 19 || p[4] != '-' || p[7] != '-' || p[10] != ' ' || p[13] != ':' || p[16] != ':' {
+		return time.Time{}, false
+	}
+	century, short := digits(p[0], p[1]), digits(p[2], p[3])
+	month, day := digits(p[5], p[6]), digits(p[8], p[9])
+	h, m, sec := digits(p[11], p[12]), digits(p[14], p[15]), digits(p[17], p[18])
+	// digits reports an error as a value above every limit.
+	if century > 99 || short > 99 || month-1 > 11 || day-1 > 30 || h > 23 || m > 59 || sec > 59 {
+		return time.Time{}, false
+	}
+	year := int64(century*100 + short)
+	if year == 0 || day > 28 && day > monthDays(year, month) {
+		return time.Time{}, false
+	}
+	rest := p[19:]
+	var ns int64
+	if len(rest) > 1 && rest[0] == '.' {
+		rest = rest[1:]
+		unit := int64(time.Second)
+		for len(rest) > 0 && rest[0]-'0' <= 9 {
+			if unit == int64(time.Microsecond) {
+				return time.Time{}, false
+			}
+			unit /= 10
+			ns += int64(rest[0]-'0') * unit
+			rest = rest[1:]
+		}
+		if unit == int64(time.Second) {
+			return time.Time{}, false
+		}
+	}
+	var offset int64
+	if id == timestamptz {
+		if len(rest) != 3 || rest[0] != '+' && rest[0] != '-' {
+			return time.Time{}, false
+		}
+		hours := digits(rest[1], rest[2])
+		if hours > 23 {
+			return time.Time{}, false
+		}
+		offset = int64(hours) * 3600
+		if rest[0] == '-' {
+			offset = -offset
+		}
+	} else if len(rest) != 0 {
+		return time.Time{}, false
+	}
+	// Count days from a year starting in March, so a leap day comes last.
+	mon := int64(month)
+	if mon <= 2 {
+		year--
+		mon += 12
+	}
+	days := 365*year + year/4 - year/100 + year/400 + (153*(mon-3)+2)/5 + int64(day) - 1 - 719468
+	return time.Unix(days*86400+int64(h*3600+m*60+sec)-offset, ns).UTC(), true
+}
+
+func monthDays(year int64, month uint) uint {
+	switch month {
+	case 2:
+		if year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+			return 29
+		}
+		return 28
+	case 4, 6, 9, 11:
+		return 30
+	}
+	return 31
+}
+
+// digits reads two decimal digits, or returns a value above 99.
+func digits(a, b byte) uint {
+	a, b = a-'0', b-'0'
+	if a > 9 || b > 9 {
+		return 255
+	}
+	return uint(a)*10 + uint(b)
+}
+
 func pair(s string) int {
 	if len(s) < 2 || s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' {
 		return -1

@@ -46,6 +46,11 @@ func Decode(id uint32, p []byte) (driver.Value, error) {
 	case jsonOID, jsonb:
 		return p, nil
 	case date, timestamp, timestamptz:
+		if id != date {
+			if t, ok := quickTime(id, p); ok {
+				return t, nil
+			}
+		}
 		switch string(p) {
 		case "infinity", "-infinity":
 			return string(p), nil
