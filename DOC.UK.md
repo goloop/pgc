@@ -998,7 +998,7 @@ q.WithTx(tx).DeleteUser(..) // *sql.Tx теж задовольняє
 `pgc.lock.json`:
 
 ```sh
-go install github.com/goloop/pgc@v1.1.0   # запінити інструмент (і Go в CI)
+go install github.com/goloop/pgc@v1.2.0   # запінити інструмент (і Go в CI)
 pgc check              # падає, коли закомічений пакет розійшовся із запитами
 ```
 
@@ -1007,7 +1007,7 @@ pgc check              # падає, коли закомічений пакет 
 ```sh
 docker run -d --name ci-pg -e POSTGRES_PASSWORD=ci -p 5432:5432 postgres:17-alpine
 export PGC_DATABASE_URL="postgres://postgres:ci@localhost:5432/postgres?sslmode=disable"
-go install github.com/goloop/pgc@v1.1.0
+go install github.com/goloop/pgc@v1.2.0
 pgc migrate
 pgc migrate status     # падає, коли історія потребує уваги
 pgc verify             # падає, коли pgc.lock.json і схема розійшлись
@@ -1064,9 +1064,9 @@ nullable, доки не перевизначені. Батчі та COPY не г
 вивід `COPY ... TO STDOUT` відкидається. CLI обмежує зібрані результати
 запитів до каталогу до 64 MiB і відкидає рядки, які повертає міграція.
 
-## Реліз v1.1.0
+## Реліз v1.2.0
 
-Міграції можна застосовувати з вбудованої файлової системи, а до сервера
-під'єднуватися через Unix-сокет. Подробиці в [CHANGELOG.md](CHANGELOG.md).
+Запити можна виконувати через `database/sql` з новим пакетом драйвера `pg`.
+Подробиці в [CHANGELOG.md](CHANGELOG.md).
 
 Задайте `PGC_DATABASE_URL`, щоб запустити інтеграційні тести на тимчасовому сервері PostgreSQL. Тести створюють окремі бази та перевіряють міграції, блокування й генерацію без підключення за збереженим lock-файлом. У CI ці сценарії виконуються на PostgreSQL 17.
