@@ -274,13 +274,24 @@ ambiguous text value. A caller passing an array literal directly or through
 | time, timetz, interval, temporal infinities | `string` |
 | text, enum, uuid, network type, range, array, unknown type | `string` |
 
-A `timestamptz` comes back in UTC at the same instant, whatever the session
+A `timestamptz` returns the stored instant in UTC, whatever the session
 TimeZone. A `timestamp` keeps the wall reading and a `date` starts at
 midnight, both in UTC. For example, in a session at UTC+05:45 the local
 timestamp 10:00 reads as 10:00 UTC, while the same reading with that offset
-reads as 04:15 UTC. When binding a `time.Time`, the driver uses the supplied
-calendar fields for `date` and `timestamp` and the instant for `timestamptz`.
-Scan infinity into a string or a custom `sql.Scanner`.
+reads as 04:15 UTC. Scan infinity into a string or a custom `sql.Scanner`.
+
+When binding a `time.Time`, the driver uses the supplied calendar fields
+for `date` and `timestamp` and the instant for `timestamptz`. For `timestamp`,
+`timestamptz`, `time` and `timetz`, the driver truncates values to microseconds
+without rounding, including array elements. For example, `23:59:59.999999999`
+becomes `23:59:59.999999`, even before 1970. Use `t.Truncate(time.Microsecond)`
+when comparing an input with a stored version. PostgreSQL can still round
+to a lower precision such as `timestamp(3)`. The driver sends timestamp
+strings as supplied.
+
+Bind an `interval` as text with units, such as `"1.5 seconds"`. A Go
+`time.Duration` sends its integer nanosecond count, which PostgreSQL
+interprets as seconds for a plain `interval`.
 
 `Rows.ColumnTypes` reports built-in names, usual scan types, lengths and
 numeric precision and scale where available. Nullability is unknown on
@@ -317,12 +328,28 @@ Start transactions with `db.BeginTx` and use `tx.ExecContext` for
 `pg.BeginDeferrable(ctx, db)` starts a serializable, read-only, deferrable
 transaction.
 
-Use `errors.As(err, &server)` with `var server *pg.Error` for a diagnostic.
-`server.SQLState()` and `server.ConstraintName` identify a specific violation
-without matching localized text. A COMMIT that completes as ROLLBACK
-returns `pg.ErrTxRolledBack`. If `errors.Is(err, pg.ErrOutcomeUnknown)`,
-execution may already have taken effect. Reconcile the write against
-durable state before retrying. The driver never replays it automatically.
+A COMMIT that completes as ROLLBACK returns `pg.ErrTxRolledBack`.
+If `errors.Is(err, pg.ErrOutcomeUnknown)`, execution may already have taken
+effect. Reconcile the write against durable state before retrying. The
+driver never replays it automatically.
+
+### Handling server errors
+
+When switching drivers, check for a SQLSTATE through an interface.
+`errors.As` finds the diagnostic even when another error wraps it.
+
+```go
+func isUniqueViolation(err error) bool {
+    var server interface{ SQLState() string }
+    return errors.As(err, &server) && server.SQLState() == "23505"
+}
+```
+
+For more detail, declare `var server *pg.Error` and call
+`errors.As(err, &server)`. Check `server.ConstraintName` alongside
+`server.SQLState()` to identify a particular constraint. For exceptions
+raised by your own SQL, check both the code and the expected `Message`.
+`Detail` and `Hint` are available when the server supplies them.
 
 ### Prepared statements and transaction pooling
 
@@ -976,7 +1003,7 @@ Most jobs need no database at all - they generate from the committed
 `pgc.lock.json`:
 
 ```sh
-go install github.com/goloop/pgc@v1.2.0   # pin the tool (and pin Go in CI)
+go install github.com/goloop/pgc@v1.2.1   # pin the tool (and pin Go in CI)
 pgc check              # fails when the committed package differs from the queries
 ```
 
@@ -985,7 +1012,7 @@ One job should have a database, to prove the record is still true:
 ```sh
 docker run -d --name ci-pg -e POSTGRES_PASSWORD=ci -p 5432:5432 postgres:17-alpine
 export PGC_DATABASE_URL="postgres://postgres:ci@localhost:5432/postgres?sslmode=disable"
-go install github.com/goloop/pgc@v1.2.0
+go install github.com/goloop/pgc@v1.2.1
 pgc migrate
 pgc migrate status     # fails when the history needs attention
 pgc verify             # fails when pgc.lock.json and the schema disagree
@@ -1041,9 +1068,10 @@ with `INSERT` or a server-side `COPY ... FROM 'file'`; `COPY ... TO STDOUT`
 output is discarded. The CLI caps collected catalog results at 64 MiB and
 discards rows returned by migrations.
 
-## Release v1.2.0
+## Release v1.2.1
 
-Run queries through `database/sql` with the new `pg` driver package.
+Go times are now truncated to the microseconds PostgreSQL stores. The `pg`
+driver package for `database/sql` was added in v1.2.0.
 See [CHANGELOG.md](CHANGELOG.md) for details.
 
 Set `PGC_DATABASE_URL` to run the integration suite against a disposable PostgreSQL server. It creates temporary databases and checks migrations, online locking and offline generation from committed snapshots. The GitHub workflow runs those paths on PostgreSQL 17.

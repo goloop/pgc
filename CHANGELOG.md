@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-31
+
+### Fixed
+- The driver now truncates Go `time.Time` parameters to microseconds for
+  `timestamp`, `timestamptz`, `time` and `timetz`, including array elements.
+  Server rounding could previously advance a value to the next day or let a
+  stale timestamp match a newer version in an UPDATE.
+- Fixed a race between the Unix socket and connection close tests.
+
+### Changed
+- Reduced allocations for repeated queries and avoided setting a socket
+  deadline when the complete reply is already buffered.
+- Documented how to recognize wrapped server errors by SQLSTATE when
+  switching drivers.
+
 ## [1.2.0] - 2026-12-30
 
 ### Added
