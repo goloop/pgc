@@ -299,13 +299,12 @@ func TestExecDiscardsRows(t *testing.T) {
 
 // Close must return even when the peer never reads the Terminate message.
 func TestCloseDoesNotWaitOnADeadPeer(t *testing.T) {
-	old := closeTimeout
-	closeTimeout = 50 * time.Millisecond
-	defer func() { closeTimeout = old }()
-
 	c, _ := pipeConns(t)
 	done := make(chan struct{})
-	go func() { c.Close(); close(done) }()
+	go func() {
+		c.closeWithTimeout(50 * time.Millisecond)
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-time.After(time.Second):

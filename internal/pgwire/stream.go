@@ -1,6 +1,8 @@
 package pgwire
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -52,7 +54,7 @@ func (s *Stream) Discarded() bool { return s.discarded }
 // statement or explicitly requested replanning.
 func (s *Stream) Deallocated() bool { return s.deallocated }
 
-// Columns describes the current result set.
+// Columns describes the current result set. The returned slice is read-only.
 func (s *Stream) Columns() []Column { return s.columns }
 
 // Tag returns the last CommandComplete tag received.
@@ -119,14 +121,42 @@ func (s *Stream) Close() error {
 	if s.x.finished {
 		return nil
 	}
-	if err := s.x.boundDrain(); err != nil {
-		return s.x.fail(err)
+	if !s.x.deadline.IsZero() || !s.x.c.bufferedCompletion() {
+		if err := s.x.boundDrain(); err != nil {
+			return s.x.fail(err)
+		}
 	}
 	return s.Drain()
 }
 
+// After a single row, CommandComplete and ReadyForQuery often fit in the
+// same read. Avoid arming a socket timer when Drain cannot block. Drain
+// still validates both frames and updates the transaction status.
+func (c *Conn) bufferedCompletion() bool {
+	p, _ := c.r.Peek(c.r.Buffered())
+	if len(p) < 5 || p[0] != 'C' {
+		return false
+	}
+	next := 1 + int64(binary.BigEndian.Uint32(p[1:]))
+	return next >= 5 && next+6 <= int64(len(p)) && p[next] == 'Z' && binary.BigEndian.Uint32(p[next+1:]) == 5
+}
+
 func (s *Stream) unexpected(typ byte) error {
 	return s.x.fail(fmt.Errorf("pgwire: unexpected message %q in query response", typ))
+}
+
+// A fresh RowDescription remains authoritative on every execution. Share
+// the last small decoding only when the complete wire contents match.
+func (c *Conn) resultColumns(body []byte) ([]Column, error) {
+	if c.columns != nil && bytes.Equal(c.description, body) {
+		return c.columns, nil
+	}
+	columns, err := rowDescription(body)
+	if err == nil && len(body) <= len(c.frame.small) {
+		c.description = append(c.description[:0], body...)
+		c.columns = columns
+	}
+	return columns, err
 }
 
 // advance stops at a description, a row or the end of the exchange.
@@ -174,7 +204,7 @@ func (s *Stream) advance() error {
 			if s.inRows {
 				return s.unexpected(typ)
 			}
-			s.next, err = rowDescription(body)
+			s.next, err = s.x.c.resultColumns(body)
 			if err != nil {
 				return s.x.fail(err)
 			}

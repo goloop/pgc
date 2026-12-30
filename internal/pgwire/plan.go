@@ -25,6 +25,10 @@ func target(kind byte, name string) []byte {
 }
 
 func parseMessage(name, query string) (writeBuf, error) {
+	return parseInto(nil, name, query)
+}
+
+func parseInto(b writeBuf, name, query string) (writeBuf, error) {
 	if err := checkSQL(query); err != nil {
 		return nil, err
 	}
@@ -32,7 +36,10 @@ func parseMessage(name, query string) (writeBuf, error) {
 		len(query) > math.MaxInt32-8-len(name) {
 		return nil, errors.New("pgwire: invalid Parse message")
 	}
-	b := make(writeBuf, 0, 4+len(name)+len(query))
+	if n := 4 + len(name) + len(query); cap(b) < n {
+		b = make(writeBuf, 0, n)
+	}
+	b = b[:0]
 	b.cstring(name)
 	b.cstring(query)
 	b.int16(0) // Infer all parameter types from this Parse.
@@ -49,10 +56,15 @@ func (c *Conn) Execute(ctx context.Context, plan *Plan, query string, params [][
 	cold := plan.Statement == nil
 	var parse writeBuf
 	var err error
+	buf := c.out[:]
 	if cold {
-		parse, err = parseMessage(plan.Name, query)
+		parse, err = parseInto(buf, plan.Name, query)
 		if err != nil {
 			return nil, err
+		}
+		// Reserve disjoint space for Parse and Bind until both are sent.
+		if len(parse) <= len(buf) {
+			buf = buf[len(parse):]
 		}
 		if len(plan.Formats) != 0 {
 			return nil, errors.New("pgwire: result formats require a description")
@@ -61,7 +73,7 @@ func (c *Conn) Execute(ctx context.Context, plan *Plan, query string, params [][
 		len(plan.Formats) != 0 && len(plan.Formats) != len(plan.Statement.Columns) {
 		return nil, errors.New("pgwire: inconsistent prepared statement")
 	}
-	bind, err := bindTo(c.out[:0], plan.Name, params, nil, plan.Formats)
+	bind, err := bindTo(buf, plan.Name, params, nil, plan.Formats)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +95,7 @@ func (x *exchange) bindExecute(plan *Plan, bind []byte, count int, cold bool) (*
 		return nil, x.fail(err)
 	}
 	if cold {
-		desc := []byte{'P', 0}
+		desc := describePortal
 		if plan.Name != "" {
 			desc = target('S', plan.Name)
 		}

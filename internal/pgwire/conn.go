@@ -18,8 +18,11 @@ type Conn struct {
 	r           *bufio.Reader
 	w           *bufio.Writer
 	frame       frameReader
+	description []byte
+	columns     []Column
+	probe       func() bool
 	writeHeader [5]byte
-	out         [256]byte // Short Query and Bind messages. Larger payloads are transient.
+	out         [256]byte // Short Query, Parse and Bind messages. Larger payloads are transient.
 
 	// opTimeout bounds one protocol round trip; 0 means no deadline.
 	// Describe and catalog work keep the default; migrations disable it,
@@ -117,13 +120,13 @@ func (c *Conn) Parameter(name string) string {
 	return c.params[name]
 }
 
-// closeTimeout bounds the goodbye: Close does not wait on a peer that has
-// stopped reading.
-var closeTimeout = 2 * time.Second
-
-// Close sends Terminate and closes the connection. It returns within
-// closeTimeout whatever the peer does.
+// Close sends Terminate and closes the connection. It waits at most two
+// seconds for a peer to read the message.
 func (c *Conn) Close() error {
+	return c.closeWithTimeout(2 * time.Second)
+}
+
+func (c *Conn) closeWithTimeout(timeout time.Duration) error {
 	if c.broken != nil {
 		return nil // fail already closed the socket
 	}
@@ -132,7 +135,7 @@ func (c *Conn) Close() error {
 		c.Abort()
 		return nil
 	}
-	c.conn.SetDeadline(time.Now().Add(closeTimeout))
+	c.conn.SetDeadline(time.Now().Add(timeout))
 	c.send('X', nil)
 	c.w.Flush()
 	return c.conn.Close()

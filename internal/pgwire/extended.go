@@ -7,8 +7,11 @@ import (
 	"math"
 )
 
-// Execute the unnamed portal without a row limit.
-var executeAll = []byte{0, 0, 0, 0, 0}
+// Describe and execute the unnamed portal without a row limit.
+var (
+	describePortal = []byte{'P', 0}
+	executeAll     = []byte{0, 0, 0, 0, 0}
+)
 
 // Bind executes the most recently described unnamed statement. Parameters
 // and results use text format. A nil parameter is NULL, an empty one is not.
@@ -28,7 +31,7 @@ func (c *Conn) Bind(ctx context.Context, st *Statement, params [][]byte) (*Strea
 	if err := c.send('B', body); err != nil {
 		return nil, x.fail(err)
 	}
-	if err := c.send('D', []byte{'P', 0}); err != nil {
+	if err := c.send('D', describePortal); err != nil {
 		return nil, x.fail(err)
 	}
 	x.executing = true

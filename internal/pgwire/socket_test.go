@@ -57,8 +57,8 @@ func TestUnixStartupAndCancel(t *testing.T) {
 	go func() {
 		c, err := Dial(ctx, cfg)
 		if err == nil {
-			defer c.Close()
 			err = c.Cancel(ctx)
+			_ = c.Close()
 		}
 		outcome <- err
 	}()

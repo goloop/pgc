@@ -47,6 +47,33 @@ func expect(s *Conn, types string) error {
 	return nil
 }
 
+func TestFreshResultColumns(t *testing.T) {
+	var c Conn
+	frame := description("v", 23)
+	first, err := c.resultColumns(frame)
+	if err != nil || len(first) != 1 || first[0].Name != "v" || first[0].TypeOID != 23 {
+		t.Fatal(first, err)
+	}
+	// A new message can occupy the same input buffer as its predecessor.
+	copy(frame, description("w", 25))
+	next, err := c.resultColumns(frame)
+	if err != nil || len(next) != 1 || next[0].Name != "w" || next[0].TypeOID != 25 || first[0].TypeOID != 23 {
+		t.Fatal(first, next, err)
+	}
+	again, err := c.resultColumns(bytes.Clone(frame))
+	if err != nil || !reflect.DeepEqual(again, next) {
+		t.Fatal(again, err)
+	}
+	frame[len(frame)-1] = 1
+	if _, err := c.resultColumns(frame); err == nil {
+		t.Fatal("accepted a changed result format")
+	}
+	large := description(strings.Repeat("x", 1024), 23)
+	if _, err := c.resultColumns(large); err != nil || len(c.description) > len(c.frame.small) {
+		t.Fatal("large description", err)
+	}
+}
+
 func TestBindStream(t *testing.T) {
 	c, s := pipeConns(t)
 	var notices []string

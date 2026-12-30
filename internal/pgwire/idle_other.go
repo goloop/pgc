@@ -5,4 +5,4 @@ package pgwire
 import "net"
 
 // Rely on ReadyForQuery on platforms without nonblocking MSG_PEEK.
-func socketIdle(net.Conn) bool { return true }
+func idleProbe(net.Conn) func() bool { return func() bool { return true } }

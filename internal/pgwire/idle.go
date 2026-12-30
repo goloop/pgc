@@ -9,9 +9,13 @@ func (c *Conn) Idle() bool {
 	if !c.Ready() || c.txStatus != 'I' || c.r.Buffered() != 0 {
 		return false
 	}
-	socket := c.conn
-	if secured, ok := socket.(*tls.Conn); ok {
-		socket = secured.NetConn()
+	// Reuse the descriptor wrapper, but check the socket on every borrow.
+	if c.probe == nil {
+		socket := c.conn
+		if secured, ok := socket.(*tls.Conn); ok {
+			socket = secured.NetConn()
+		}
+		c.probe = idleProbe(socket)
 	}
-	return socketIdle(socket)
+	return c.probe()
 }
