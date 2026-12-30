@@ -2,6 +2,8 @@
 
 # pgc
 
+[Українською](README.UK.md)
+
 `pgc` compiles annotated SQL queries into a type-safe Go package for
 PostgreSQL. You write plain SQL; pgc asks your development database what
 every parameter and column really is - the server itself is the type oracle,
@@ -10,7 +12,8 @@ it.
 
 The generated package imports only the standard library (`database/sql`,
 `context`, `time`, ...). pgc itself has zero third-party dependencies: it
-speaks the PostgreSQL wire protocol directly.
+speaks the PostgreSQL wire protocol directly. The optional [`pg` package](DOC.md#sql-driver)
+uses the same protocol implementation to run queries through `database/sql`.
 
 ## Installation
 
@@ -66,19 +69,41 @@ For a local Unix socket, omit the network host and give the socket directory:
 export PGC_DATABASE_URL="postgres://user:pass@/app?host=/run/postgresql&sslmode=disable"
 ```
 
-Use the result like hand-written code, because it looks like hand-written
-code:
+## SQL driver
+
+Add `github.com/goloop/pgc/pg` to the application and import it to register
+the driver name `"pgc"`. The generated package still accepts any `*sql.DB`.
+The following function uses the `db` package from the example above.
 
 ```go
-q := db.New(sqlDB) // *sql.DB
+import (
+    "context"
+    "database/sql"
 
-u, err := q.CreateUser(ctx, "ada@example.com", "Ada")
-got, err := q.GetUser(ctx, u.ID)
+    "example.com/app/internal/db"
+    _ "github.com/goloop/pgc/pg"
+)
 
-// Inside a transaction - same methods:
-tx, _ := sqlDB.BeginTx(ctx, nil)
-err = q.WithTx(tx).DeleteUser(ctx, u.ID)
+func create(ctx context.Context, dsn string) error {
+    pool, err := sql.Open("pgc", dsn)
+    if err != nil {
+        return err
+    }
+    defer pool.Close()
+    _, err = db.New(pool).CreateUser(ctx, "ada@example.com", "Ada")
+    return err
+}
 ```
+
+In a service, open one pool at startup and share it. Use `q.WithTx(tx)` to
+run the same methods on a transaction. The driver caches statements with
+stable parameter types per connection and reuses idle sessions without a
+reset query. Finish reading or close the rows before reusing the same
+connection. Pin a `*sql.Conn` for session state and clean it up before
+release, or enable `strict_reset=true`. For transaction pooling, use
+`proxy_mode=true`.
+The [driver reference](DOC.md#sql-driver) covers host selection, time zones,
+streaming COPY, notifications and handling an uncertain write.
 
 Every parameter and result is typed from the live schema: `bigint` becomes
 `int64`, a nullable `text` becomes `*string`, `timestamptz` becomes
@@ -92,6 +117,40 @@ nested with `-- embed:`. Expressions that cannot produce NULL - `count(...)`,
 Optional extras: `json:"column"` tags, a `Querier` interface for test doubles,
 and `initialisms` for your domain's abbreviations, so `seo_title` becomes
 `SEOTitle` instead of `SeoTitle`.
+
+## Background jobs
+
+For work that follows a request - sending mail, rebuilding a report,
+calling another service - use [queue](https://github.com/goloop/queue).
+It keeps jobs in PostgreSQL through the same `*sql.DB`, so a generated
+method and a job can share one transaction. Both commit or neither does.
+
+```go
+func signUp(ctx context.Context, pool *sql.DB, jobs *queue.Client, email, name string) error {
+    tx, err := pool.BeginTx(ctx, nil)
+    if err != nil {
+        return err
+    }
+    defer tx.Rollback()
+
+    user, err := db.New(pool).WithTx(tx).CreateUser(ctx, email, name)
+    if err != nil {
+        return err
+    }
+    _, err = jobs.InsertTx(ctx, tx, Welcome{UserID: user.ID}, nil)
+    if err != nil {
+        return err
+    }
+    return tx.Commit()
+}
+```
+
+Here `Welcome` is a job type with a `Kind()` method. Pass the driver's
+`*pg.Connector` as `queue.Config.Notifier` and workers start a job as
+soon as its transaction commits. The queue keeps its tables in its own
+schema with its own migrations, next to the ones `pgc migrate` applies.
+pgc does not need the queue, and the queue does not need pgc. See the
+[reference](DOC.md#background-jobs).
 
 ## Commands
 
@@ -151,18 +210,19 @@ Before submitting changes, run:
 
 ```shell
 gofmt -l .
-go vet ./...
-go test ./...
+GOWORK=off go vet ./...
+GOWORK=off go test -race -count=1 ./...
 ```
 
 The integration tests run against a real PostgreSQL. They create and drop
-databases of their own, so point them at a disposable server only:
+their own databases and use the `citext` extension. Point them at a disposable
+server with permission to create databases and roles.
 
 ```shell
 docker run -d --rm --name pgc-test -e POSTGRES_PASSWORD=test \
   -p 127.0.0.1:55432:5432 postgres:17-alpine
 PGC_DATABASE_URL="postgres://postgres:test@127.0.0.1:55432/postgres?sslmode=disable" \
-  go test -tags integration ./...
+  GOWORK=off go test -race -count=1 -p 1 -tags=integration ./...
 ```
 
 ## License

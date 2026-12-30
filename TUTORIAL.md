@@ -458,12 +458,12 @@ change did.
 
 ## 11. Use the generated code
 
-The generated package speaks plain `database/sql`, so the program needs a
-driver for it - any PostgreSQL driver registered with `database/sql`
-works the same way. This tutorial uses one of the common ones:
+The application imports `github.com/goloop/pgc/pg` to register the
+PostgreSQL driver under the name `"pgc"`. Only the application needs this
+import. The generated queries use `database/sql`.
 
 ```sh
-go get github.com/lib/pq
+go get github.com/goloop/pgc/pg
 ```
 
 Create `main.go`:
@@ -481,13 +481,13 @@ import (
 
 	"example.com/notes/internal/db"
 
-	_ "github.com/lib/pq"
+	_ "github.com/goloop/pgc/pg"
 )
 
 func main() {
 	ctx := context.Background()
 
-	sqlDB, err := sql.Open("postgres", os.Getenv("PGC_DATABASE_URL"))
+	sqlDB, err := sql.Open("pgc", os.Getenv("PGC_DATABASE_URL"))
 	if err != nil {
 		log.Fatal(err)
 	}

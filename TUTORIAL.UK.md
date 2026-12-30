@@ -456,13 +456,12 @@ pgc.lock.json (4 queries, 1 table)
 
 ## 11. Використання згенерованого коду
 
-Згенерований пакет говорить звичайним `database/sql`, тож програмі
-потрібен драйвер для нього - будь-який PostgreSQL-драйвер,
-зареєстрований у `database/sql`, працює однаково. Туторіал бере один з
-поширених:
+Застосунок імпортує `github.com/goloop/pgc/pg`, щоб зареєструвати
+драйвер PostgreSQL під назвою `"pgc"`. Цей імпорт потрібен лише
+застосунку. Згенеровані запити працюють із `database/sql`.
 
 ```sh
-go get github.com/lib/pq
+go get github.com/goloop/pgc/pg
 ```
 
 Створи `main.go`:
@@ -480,13 +479,13 @@ import (
 
 	"example.com/notes/internal/db"
 
-	_ "github.com/lib/pq"
+	_ "github.com/goloop/pgc/pg"
 )
 
 func main() {
 	ctx := context.Background()
 
-	sqlDB, err := sql.Open("postgres", os.Getenv("PGC_DATABASE_URL"))
+	sqlDB, err := sql.Open("pgc", os.Getenv("PGC_DATABASE_URL"))
 	if err != nil {
 		log.Fatal(err)
 	}

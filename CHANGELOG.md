@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Run queries through `database/sql` with the new `github.com/goloop/pgc/pg`
+  driver, registered as `"pgc"`. It shares the wire protocol implementation
+  with the CLI and adds no dependency.
+- Connect with TLS, SCRAM and channel binding, several hosts with
+  `target_session_attrs`, a password file and Unix sockets.
+- Cache prepared statements per connection, stream `COPY` in both
+  directions, listen for notifications and cancel running statements.
+- Inspect server errors as `*pg.Error` and detect a write whose outcome is
+  unknown with `pg.ErrOutcomeUnknown`.
+- Document how to use the driver with background jobs in `goloop/queue`.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

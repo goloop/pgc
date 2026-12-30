@@ -10,6 +10,7 @@ First time here? Start with the step-by-step **[TUTORIAL.md](TUTORIAL.md)**.
 
 - [Mental model](#mental-model)
 - [Workflow](#workflow)
+- [SQL driver](#sql-driver)
 - [Migrations](#migrations)
 - [Generating without a database](#generating-without-a-database)
 - [Query files](#query-files)
@@ -95,20 +96,341 @@ server offers no TLS, and `require` without a root certificate encrypts
 without proving who the server is: for a production database - and for the
 role that runs migrations above all - use `verify-full`.
 
-`connect_timeout` (seconds) bounds connecting and authenticating. Parameters
-written for other tools, such as `application_name`, are ignored; a parameter
-that asks for a protection pgc does not provide - `sslcert`/`sslkey`,
-`sslcrl`, `channel_binding=require`, `gssencmode=require`, `require_auth` - is
-an error, as is a URL whose parameters do not decode, so a connection never
-looks safer than it is. Errors never repeat the URL, which carries the
-password.
+`connect_timeout` (seconds) bounds connecting and authenticating. The
+command ignores application settings such as `application_name`. It rejects
+malformed URL parameters and unsupported protections, including
+`sslcert`/`sslkey`, `sslcrl`, `channel_binding=require`, `gssencmode=require`
+and `require_auth`. Errors omit the URL because it can contain a password.
+The [SQL driver](#sql-driver) has its own connection settings.
 
-Authentication: SCRAM-SHA-256 (the server must prove it knows the password
-before pgc accepts the connection), MD5, and a clear-text password - the last
-only over TLS or to the local machine. Passwords are prepared with SASLprep as
-the server prepares them, except for Unicode normalization: a password that
-NFKC would change (fullwidth letters, ligatures, a letter followed by a
-combining accent) does not authenticate over SCRAM.
+Authentication supports SCRAM-SHA-256, MD5 and a clear-text password.
+For SCRAM the server must prove that it knows the password. The client
+applies SASLprep, including Unicode NFKC normalization, and uses the
+original password bytes when the input cannot be prepared. A clear-text
+password is allowed only over TLS or to the local machine.
+
+## SQL driver
+
+The command and the driver share the PostgreSQL protocol implementation.
+The generated package only needs `database/sql`. Import
+`github.com/goloop/pgc/pg` in your application to register `"pgc"`. For a
+connection string alone, use `sql.Open("pgc", dsn)`. For settings in Go,
+start with `pg.ParseConfig`.
+
+```go
+func open(ctx context.Context, dsn string) (*sql.DB, error) {
+    cfg, err := pg.ParseConfig(dsn)
+    if err != nil {
+        return nil, err
+    }
+    cfg.RuntimeParams["application_name"] = "reports"
+    db, err := pg.OpenDB(cfg)
+    if err != nil {
+        return nil, err
+    }
+    if err := db.PingContext(ctx); err != nil {
+        db.Close()
+        return nil, err
+    }
+    return db, nil
+}
+```
+
+`pg.NewConnector(cfg)` copies the settings for use with `sql.OpenDB`.
+Both forms open connections on demand. Reuse a pool across requests.
+
+### Connection settings
+
+The driver accepts a `postgres://` or `postgresql://` URL, or
+space-separated `key=value` pairs. In the keyword form, put single quotes
+around values with spaces. A backslash escapes the next character.
+
+```
+host=db.example.com port=5432 user=reader dbname=shop sslmode=verify-full application_name='daily report'
+```
+
+Explicit settings override the environment. An empty string uses the
+environment alone. The driver defaults to `localhost`, port 5432, the
+operating system user and a database with the same name as that user.
+For a Unix socket, set `host` to an absolute directory and use
+`sslmode=disable` or the default. The driver accepts both
+`postgres:///shop?host=/run/postgresql` and
+`postgres://%2Frun%2Fpostgresql/shop`. Give credentials through trusted
+configuration and keep connection strings out of logs.
+
+| Setting | Environment |
+|---|---|
+| `host`, `port`, `user`, `dbname` | `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` |
+| `password`, `passfile` | `PGPASSWORD`, `PGPASSFILE` |
+| `target_session_attrs` | `PGTARGETSESSIONATTRS` |
+| `connect_timeout` in seconds | `PGCONNECT_TIMEOUT` |
+| `sslmode`, `sslrootcert`, `sslcert`, `sslkey` | `PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY` |
+| `channel_binding` | `PGCHANNELBINDING` |
+| `application_name`, `options`, `timezone` | `PGAPPNAME`, `PGOPTIONS`, `PGTZ` |
+| `client_encoding`, `datestyle` | `PGCLIENTENCODING`, `PGDATESTYLE` |
+
+To try several servers in order, list the hosts with their ports in a
+URL. In keyword form, give one shared port or one port per host.
+
+```
+postgres://reader@db1:5432,db2:5433/shop?sslmode=verify-full&target_session_attrs=prefer-standby
+host=db1,db2 port=5432,5433 user=reader dbname=shop sslmode=verify-full target_session_attrs=prefer-standby
+```
+
+In Go, put the first address in `Config.Host` and `Config.Port`, then
+supply `Config.Fallbacks` as a slice of `pg.Endpoint`. The connection
+timeout applies to each attempt. The caller's context limits the whole
+operation. A rejected login stops the search. The selected host also
+receives cancellation requests.
+
+`target_session_attrs` defaults to `any`. Use `primary` or `standby` for
+a specific server role. Use `read-write` for a primary accepting writes
+by default, or `read-only` for a standby or a read-only default.
+`prefer-standby` first searches for a standby, then repeats the search
+with `any`. These checks apply when the connection opens.
+
+Without a password, the driver looks up each host separately in
+`passfile` or `~/.pgpass`. The first matching
+`host:port:database:user:password` entry wins. A field containing `*`
+matches any value. Escape a colon or a backslash with a backslash.
+On Unix, only the owner may have file permissions.
+
+The [command's TLS modes](#workflow) also apply here. The driver additionally
+accepts `allow`, which tries a plain connection first and retries with TLS
+on an authorization refusal (SQLSTATE 28000). Use `verify-full` to check
+the certificate chain and hostname. For client authentication, supply both
+`sslcert` and `sslkey` as PEM files. Channel binding accepts `disable`,
+`prefer` (default) or `require`. The last requires SCRAM-SHA-256-PLUS over
+TLS. Explicit certificate files or required channel binding prevent
+plaintext fallback.
+
+The driver accepts startup settings including `search_path`,
+`statement_timeout` and `lock_timeout`. Use `Config.RuntimeParams` for
+additional session settings. Keep client encoding UTF8 and DateStyle ISO.
+The connection timeout covers startup and defaults to 30 seconds. Use a
+context deadline to limit an application query. `Config.OnNotice` receives
+server notices synchronously. Keep the handler short and safe for concurrent
+use by separate connections.
+
+### Parameters and results
+
+Argument-free SQL can contain a script. Use `rows.NextResultSet()` for
+each subsequent row-producing statement. A statement with arguments or a
+prepared statement contains one SQL command and uses positional parameters
+(`$1`, `$2`, ...). For ordinary scalars the driver sends the statement
+and values in one round trip. When encoding depends on the parameter type,
+as for byte slices, arrays and times, the driver asks the server for the
+current types on each execution. It keeps the same server transaction
+open through Bind. A database-local array or domain can require a catalog
+lookup. The driver checks the parameter types again after that lookup.
+
+```go
+rows, err := db.QueryContext(ctx,
+    "SELECT id FROM users WHERE email = ANY($1::text[])",
+    []string{"ada@example.com", "leo@example.com"})
+if err != nil {
+    return err
+}
+defer rows.Close()
+for rows.Next() {
+    var id int64
+    if err := rows.Scan(&id); err != nil {
+        return err
+    }
+}
+return rows.Err()
+```
+
+The driver applies `driver.Valuer` first. An adapter can send the array's
+text form as a string or bytes. A one-dimensional slice binds the individual
+elements. A nil slice means SQL NULL and an empty slice means an empty array.
+The parameter type determines how a plain `[]byte` is used. It holds binary
+data for `bytea`, a document for `json` or `jsonb`, and individual integers
+for `int[]`. Use `[][]byte` for `bytea[]`. Generated array adapters retain
+the [documented restrictions](#arrays).
+
+Array results retain PostgreSQL text. In `{NULL,"NULL"}` the first element
+is SQL NULL and the second is the word `NULL`. Generated slice scanners
+reject NULL elements. Use the raw string or a custom `sql.Scanner` if an
+array can contain them.
+
+For slice inputs, `text[]`, `varchar[]` and `bpchar[]` use binary element
+lengths to preserve NULL even with `array_nulls=off`. Other array types
+use text. When a slice contains a NULL element, the driver checks
+`array_nulls` on the same backend and returns an error before binding an
+ambiguous text value. A caller passing an array literal directly or through
+`driver.Valuer` controls its text and the session settings it needs.
+
+| PostgreSQL value | Source for `Rows.Scan` |
+|---|---|
+| SQL NULL | `nil` |
+| boolean | `bool` |
+| smallint, integer, bigint, oid | `int64` |
+| real, double precision | `float64` |
+| numeric, money | `string` in the server's exact text form |
+| bytea | decoded `[]byte` |
+| json, jsonb | `[]byte` including the document `null` |
+| finite date, timestamp, timestamptz | `time.Time` |
+| time, timetz, interval, temporal infinities | `string` |
+| text, enum, uuid, network type, range, array, unknown type | `string` |
+
+A `timestamptz` comes back in UTC at the same instant, whatever the session
+TimeZone. A `timestamp` keeps the wall reading and a `date` starts at
+midnight, both in UTC. For example, in a session at UTC+05:45 the local
+timestamp 10:00 reads as 10:00 UTC, while the same reading with that offset
+reads as 04:15 UTC. When binding a `time.Time`, the driver uses the supplied
+calendar fields for `date` and `timestamp` and the instant for `timestamptz`.
+Scan infinity into a string or a custom `sql.Scanner`.
+
+`Rows.ColumnTypes` reports built-in names, usual scan types, lengths and
+numeric precision and scale where available. Nullability is unknown on
+the wire. Use `RETURNING` for inserted keys. `RowsAffected` uses the
+last command tag.
+
+### Sessions, transactions and errors
+
+Results stream one row at a time. `Config.MaxMessageBytes` limits a single
+backend payload to 64 MiB by default. A result can span any number of
+messages. Always check `rows.Err()`. When leaving early, check the result
+of `rows.Close()` too. Close drains up to 64 MiB for at most two seconds,
+then retires the connection if it cannot finish. Cancellation uses a
+separate connection to the same server. The driver waits for that attempt
+before reuse and discards sessions with uncertain protocol state.
+
+Finish reading or close the rows before using the same `*sql.Conn` or
+`*sql.Tx` for another operation. If an open stream still owns the
+connection, the driver returns `pg.ErrConnBusy`. Close the stream before
+retrying. A command with no rows releases the connection as soon as the
+server finishes it.
+
+A clean, idle connection returns to the pool **without a reset query**.
+The driver drops a session left in an open or failed transaction. Session
+changes can survive `sql.Conn.Close`. Prefer `SET LOCAL` inside a transaction.
+For session-scoped work, pin a `*sql.Conn` with `db.Conn(ctx)` and restore
+the role, settings, temporary objects, advisory locks, subscriptions and
+prepared statements you changed before returning it. If borrowers need
+isolation, use `strict_reset=true` or `Config.StrictReset`. This sends
+`DISCARD ALL` on reuse and clears cached statements. It adds a round trip.
+
+Start transactions with `db.BeginTx` and use `tx.ExecContext` for
+`SAVEPOINT`, `ROLLBACK TO SAVEPOINT` and `RELEASE`.
+`pg.BeginDeferrable(ctx, db)` starts a serializable, read-only, deferrable
+transaction.
+
+Use `errors.As(err, &server)` with `var server *pg.Error` for a diagnostic.
+`server.SQLState()` and `server.ConstraintName` identify a specific violation
+without matching localized text. A COMMIT that completes as ROLLBACK
+returns `pg.ErrTxRolledBack`. If `errors.Is(err, pg.ErrOutcomeUnknown)`,
+execution may already have taken effect. Reconcile the write against
+durable state before retrying. The driver never replays it automatically.
+
+### Prepared statements and transaction pooling
+
+Each connection caches up to 128 named statements by default. It evicts
+the least recently used entry first. The cache also has an 8 MiB budget
+for SQL and metadata. SQL over 64 KiB runs unnamed. Set
+`statement_cache_capacity=0` to disable the cache. In Go a zero
+`Config.StatementCacheCapacity` selects the default and a negative value
+disables caching.
+
+The cache accepts a conservative subset of scalar queries with stable,
+explicit parameter casts and qualified object names. For example,
+`SELECT $1::bigint, $2::pg_catalog.text` can reuse a plan. An inferred
+column type, an unqualified type such as `text`, or a function overload
+can change between calls. The driver parses those statements afresh.
+An ordinary scalar execution still takes one exchange. A cached execution
+uses Bind, Execute and Sync. With a known result description, the driver
+can request binary results for boolean, smallint, integer, bigint, oid
+and bytea. The scan types above apply in either format.
+
+A change to the result of `SELECT *` can invalidate a plan. The driver
+evicts it and returns the server error. It can prepare again once outside
+a transaction when the server confirms during Bind that the stored name
+is missing and no execution started. It never replays an operation in a
+transaction. Roll back the transaction or return to a savepoint before
+deciding whether to retry. A `*sql.Stmt` remains usable after eviction or
+reset. Reserve statement names beginning with `pgc_` for the driver.
+`DEALLOCATE ALL` and `DISCARD ALL` also clear the local cache.
+
+For a proxy that assigns a server connection per transaction, enable
+`proxy_mode=true` or `Config.ProxyMode`. The driver uses unnamed statements
+and binds each one in the same exchange as its parse. Strict reset and
+notification listeners require session connections. Even a pinned
+`*sql.Conn` through such a proxy can switch servers between transactions.
+Keep related operations inside a transaction and avoid session state.
+
+### Streaming COPY
+
+Pass one trusted SQL command beginning with `COPY`. Use `FROM STDIN` with
+an `io.Reader` or `TO STDOUT` with an `io.Writer`. The stream must match
+the format in the command, including any header. The driver passes the
+bytes through unchanged. Supply the stream form explicitly. The SQL is
+sent to the server as supplied, so never give these functions a server
+file path, a program or untrusted SQL.
+
+```go
+func export(ctx context.Context, db *sql.DB, dst io.Writer) (int64, error) {
+    conn, err := db.Conn(ctx)
+    if err != nil {
+        return 0, err
+    }
+    defer conn.Close()
+    return pg.CopyTo(ctx, conn,
+        "COPY (SELECT id, email FROM users ORDER BY id) TO STDOUT WITH (FORMAT csv)", dst)
+}
+```
+
+Use `pg.CopyFrom(ctx, conn, statement, src)` to import data. In a
+transaction, use `pg.CopyFromTx` or `pg.CopyToTx` with the `*sql.Tx` in
+place of the connection. The caller finishes the transaction. A successful
+call returns the server's row count. An error returns zero. A read error
+aborts the input. A destination error leaves any bytes already written
+in place and can occur after the server has completed its work. Use a
+transaction for a query with side effects and roll it back on output
+failure. Check for `pg.ErrOutcomeUnknown` if the reply was lost. You own
+the stream and must unblock a stalled Read or Write on cancellation.
+
+### Notifications
+
+`connector.NewListener("orders", "stock")` opens a dedicated session
+outside the pool and returns after LISTEN succeeds. Defer `listener.Close()`.
+Each call to `listener.Receive(ctx)` waits for a `pg.Notification`.
+Cancelling that context stops only the current wait. Use a parameterized
+`SELECT pg_notify($1, $2)` to publish. In a transaction, delivery follows
+commit.
+
+Read durable state as soon as LISTEN succeeds and keep polling. The
+listener reconnects and restores all subscriptions after a disconnect.
+`Reconnected` indicates a period of unknown loss. The local queue holds
+up to 64 events and 1 MiB of channel and payload bytes. `Dropped` counts
+events lost locally. Refresh state on either signal, even if `Channel`
+is empty.
+
+For a simple wake-up signal, `connector.Listen(ctx, channel, wake)` calls
+`wake()` after subscribing, after reconnecting and on incoming events.
+Keep the callback short. The call blocks until cancellation or a startup
+error. Use a small signal payload and keep sensitive data in the database.
+
+### Background jobs
+
+[queue](https://github.com/goloop/queue) stores background jobs in
+PostgreSQL and runs on `database/sql`, so it shares the pool this driver
+opens.
+
+- **Transactions.** Begin a `*sql.Tx`, run generated methods through
+  `q.WithTx(tx)` and add jobs with the queue client's `InsertTx`. The
+  job becomes visible to workers on commit and disappears on rollback.
+- **Wake-ups.** `*pg.Connector` satisfies `queue.Notifier` through
+  `Listen`. Set it in `queue.Config` on worker processes.
+- **Migrations.** `queue.Migrate(ctx, db, schema)` installs the queue
+  tables in a separate schema and records them in its own history.
+  `pgc migrate` never touches that schema.
+- **Generated queries.** A query file may read the queue tables, for
+  example to show job states next to application rows. The development
+  database then needs the queue schema before `pgc generate`.
+
+Use the queue when work must survive a restart, be retried or run on a
+schedule. A plain goroutine is enough for work you can afford to lose.
 
 ## Migrations
 
@@ -483,6 +805,7 @@ runs in, not the location of the configuration file.
 | smallint | int16 | *int16 |
 | integer | int32 | *int32 |
 | bigint | int64 | *int64 |
+| oid | uint32 | *uint32 |
 | real | float32 | *float32 |
 | double precision | float64 | *float64 |
 | text, varchar, char, name, citext | string | *string |
@@ -491,7 +814,7 @@ runs in, not the location of the configuration file.
 | json, jsonb | json.RawMessage | *json.RawMessage |
 | uuid, numeric, money | string | *string |
 | time, timetz, interval | string | *string |
-| inet, cidr, macaddr | string | *string |
+| inet, cidr, macaddr, macaddr8 | string | *string |
 | enum | named string type | *T |
 | array of a basic type | []T | []T (nil is NULL) |
 
@@ -705,19 +1028,18 @@ may be reworded at any time: scripts should rely on exit codes.
 
 ## Scope
 
-pgc generates query bindings and applies plain-SQL migrations; it
-deliberately is not an ORM and does not run application queries itself -
-the generated code speaks plain `database/sql`, and the driver choice
-stays yours.
+The CLI generates query bindings and applies plain-SQL migrations. The
+application chooses the driver and runs generated queries via `database/sql`.
+The optional `pg` package supplies a driver in the same module.
 
-Known limits: multidimensional arrays and NULL elements inside arrays are
-rejected (map such columns to plain `string` with an override); view columns
-have no `attnotnull` in the catalog, so they come out nullable unless
-overridden; batch statements and COPY are not generated. In a migration file,
+Generated array adapters reject multiple dimensions, explicit bounds and
+NULL elements. Map such columns to plain `string` with an override. View
+columns have no `attnotnull` in the catalog, so they come out nullable
+unless overridden. Batch statements and COPY are not generated. In a migration file,
 `COPY ... FROM STDIN` fails at once - pgc has no data to send - so load data
 with `INSERT` or a server-side `COPY ... FROM 'file'`; `COPY ... TO STDOUT`
-output is discarded. pgc reads query results only for its own lookups and
-refuses one larger than 64 MiB; rows a migration returns are read and dropped.
+output is discarded. The CLI caps collected catalog results at 64 MiB and
+discards rows returned by migrations.
 
 ## Release v1.1.0
 
