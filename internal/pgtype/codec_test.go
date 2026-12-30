@@ -85,6 +85,40 @@ func TestTimeSemantics(t *testing.T) {
 	}
 }
 
+func TestTimeParameterPrecision(t *testing.T) {
+	type stamp time.Time
+	end := time.Date(2026, 10, 26, 23, 59, 59, 999999999, time.FixedZone("", 19800))
+	bc := time.Date(0, 2, 29, 12, 0, 0, 123456789, time.UTC)
+	for _, tc := range []struct {
+		id    uint32
+		value any
+		want  string
+	}{
+		{timestamp, end, "2026-10-26 23:59:59.999999"},
+		{timestamptz, sql.NullTime{Time: end, Valid: true}, "2026-10-26 18:29:59.999999+00:00:00"},
+		{timeOID, stamp(end), "23:59:59.999999"},
+		{timetz, &end, "23:59:59.999999+05:30:00"},
+		{timestamp, time.Unix(0, -1).UTC(), "1969-12-31 23:59:59.999999"},
+		{timestamptz, time.Unix(0, -1001).UTC(), "1969-12-31 23:59:59.999998+00:00:00"},
+		{timestamp, bc, "0001-02-29 12:00:00.123456 BC"},
+		{timestamptz, bc, "0001-02-29 12:00:00.123456+00:00:00 BC"},
+		{timeOID, time.Unix(0, 999).UTC(), "00:00:00"},
+		{timeOID, time.Unix(0, 1500).UTC(), "00:00:00.000001"},
+		{1115, []time.Time{end, bc}, `{"2026-10-26 23:59:59.999999","0001-02-29 12:00:00.123456 BC"}`},
+		{1185, []*time.Time{&end, nil}, `{"2026-10-26 18:29:59.999999+00:00:00",NULL}`},
+		{1183, []stamp{stamp(end)}, `{"23:59:59.999999"}`},
+		{1270, []sql.NullTime{{Time: end, Valid: true}}, `{"23:59:59.999999+05:30:00"}`},
+		{date, end, "2026-10-26"},
+		{text, end, "2026-10-26 23:59:59.999999999+05:30:00"},
+		{timeOID, "23:59:59.999999999", "23:59:59.999999999"},
+	} {
+		p, err := Lookup(tc.id).EncodeParameter(tc.value)
+		if err != nil || p.Binary || string(p.Data) != tc.want {
+			t.Errorf("%s %T: got %q (binary %v, %v), want %q", Name(tc.id), tc.value, p.Data, p.Binary, err, tc.want)
+		}
+	}
+}
+
 type valuedSlice []string
 
 func (v valuedSlice) Value() (driver.Value, error) { return "{adapter}", nil }
@@ -197,7 +231,12 @@ func TestColumnMetadata(t *testing.T) {
 }
 
 func FuzzCodec(f *testing.F) {
-	for _, seed := range []string{"", "t", "NaN", "-4", "Infinity", "\\x00ff", "\\377", "2024-02-29", "1970-01-01 00:00:00", "2023-12-31 23:59:59.12345+04:30", "9999999-12-31 23:59:59-01", "{}", "null", "x\\,\"", "a\x00b"} {
+	for _, seed := range []string{
+		"", "t", "NaN", "-4", "Infinity", "\\x00ff", "\\377", "2024-02-29",
+		"1970-01-01 00:00:00", "1969-12-31 23:59:59.999999999",
+		"0001-02-29 12:00:00.123456789+00 BC", "2023-12-31 23:59:59.12345+04:30",
+		"9999999-12-31 23:59:59-01", "{}", "null", "x\\,\"", "a\x00b",
+	} {
 		f.Add([]byte(seed))
 	}
 	f.Fuzz(func(t *testing.T, p []byte) {
@@ -231,6 +270,10 @@ func FuzzCodec(f *testing.F) {
 					t.Fatal(err)
 				}
 				back, err := Decode(id, encoded)
+				// Fuzz input may carry finer fractions than the server stores.
+				if stamp, ok := v.(time.Time); ok {
+					v = stamp.Truncate(time.Microsecond)
+				}
 				if err != nil || !sameValue(v, back) {
 					t.Fatalf("%d %q: %v encoded as %q, decoded to %v (%v)", id, p, v, encoded, back, err)
 				}

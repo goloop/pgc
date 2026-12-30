@@ -179,6 +179,49 @@ func TestIntegrationTimeZone(t *testing.T) {
 	}
 }
 
+func TestIntegrationTimePrecision(t *testing.T) {
+	c := session(t, database(t))
+	run(t, c, "SET TIME ZONE 'UTC'")
+	zone := time.FixedZone("", 5*3600+30*60)
+	for _, year := range []int{2026, 1969, 0} {
+		end := time.Date(year, 12, 31, 23, 59, 59, 999999999, zone)
+		wall := time.Date(year, 12, 31, 23, 59, 59, 999999000, time.UTC)
+		instant := wall.Add(-5*time.Hour - 30*time.Minute)
+		for _, tc := range []struct {
+			query string
+			arg   any
+		}{
+			{`SELECT $1::timestamp, $2::timestamptz, $3::time, $4::timetz`, end},
+			{`SELECT ($1::timestamp[])[1], ($2::timestamptz[])[1], ($3::time[])[1], ($4::timetz[])[1]`, []time.Time{end}},
+		} {
+			var stamp, ts time.Time
+			var clock, zoned string
+			err := c.QueryRowContext(t.Context(), tc.query, tc.arg, tc.arg, tc.arg, tc.arg).Scan(&stamp, &ts, &clock, &zoned)
+			if err != nil || stamp != wall || ts != instant || clock != "23:59:59.999999" || zoned != "23:59:59.999999+05:30" {
+				t.Errorf("%T %v: got %v, %v, %q, %q, %v", tc.arg, end, stamp, ts, clock, zoned, err)
+			}
+		}
+	}
+}
+
+func TestIntegrationTimestampVersion(t *testing.T) {
+	c := session(t, database(t))
+	run(t, c, `CREATE TEMP TABLE revisions (stamp timestamptz, edits int DEFAULT 0);
+		INSERT INTO revisions (stamp) VALUES ('1970-01-01 00:00:00+00'), ('2026-10-26 06:00:00.123456+00')`)
+	for _, version := range []time.Time{time.Unix(0, 0).UTC(), time.Date(2026, 10, 26, 6, 0, 0, 123456000, time.UTC)} {
+		for _, tc := range []struct {
+			delta time.Duration
+			want  int64
+		}{{-time.Nanosecond, 0}, {0, 1}, {789 * time.Nanosecond, 1}, {time.Microsecond, 0}} {
+			arg := version.Add(tc.delta)
+			r := run(t, c, "UPDATE revisions SET edits = edits + 1 WHERE stamp = $1", arg)
+			if n, err := r.RowsAffected(); err != nil || n != tc.want {
+				t.Errorf("version %v, parameter %v: updated %d rows, want %d (%v)", version, arg, n, tc.want, err)
+			}
+		}
+	}
+}
+
 type arrayText []byte
 
 func (v arrayText) Value() (driver.Value, error) { return []byte(v), nil }

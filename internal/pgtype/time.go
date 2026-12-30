@@ -113,6 +113,12 @@ func parseOffset(s string) (int, error) {
 }
 
 func formatTime(id uint32, t time.Time) []byte {
+	// Keep the microsecond containing t, including before the Unix epoch.
+	// Rounding on the server can advance a version or cross midnight.
+	switch id {
+	case timestamp, timestamptz, timeOID, timetz:
+		t = t.Truncate(time.Microsecond)
+	}
 	const clock = "15:04:05.999999999"
 	switch id {
 	case timeOID:

@@ -14,6 +14,23 @@ import (
 	"github.com/goloop/pgc/pg"
 )
 
+func TestIntegrationWrappedServerError(t *testing.T) {
+	c := session(t, database(t))
+	_, err := c.ExecContext(t.Context(), `DO $$ BEGIN
+		RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'limit_reached',
+			DETAIL = 'no space left', HINT = 'free some space', CONSTRAINT = 'quota';
+	END $$`)
+	wrapped := fmt.Errorf("save: %w", err)
+	var state interface{ SQLState() string }
+	var server *pg.Error
+	if !errors.As(wrapped, &state) || state.SQLState() != "P0001" ||
+		!errors.As(wrapped, &server) || server.Code != state.SQLState() ||
+		server.Message != "limit_reached" || server.Detail != "no space left" ||
+		server.Hint != "free some space" || server.ConstraintName != "quota" {
+		t.Fatalf("server diagnostic: %#v (%v)", server, wrapped)
+	}
+}
+
 func TestIntegrationTransactions(t *testing.T) {
 	ctx := t.Context()
 	db := database(t)
