@@ -1,27 +1,15 @@
 package pgwire
 
 import (
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
 
-// saslPrep prepares a password for SCRAM the way PostgreSQL does (RFC 4013,
-// SASLprep), so a password with a soft hyphen or a no-break space in it
-// authenticates here just as it does from psql.
-//
-// The server stores the prepared form of a password when the password can be
-// prepared, and the raw bytes when it cannot; the client must pick the same
-// one. This follows the server's steps: an ASCII password is used as is; a
-// non-ASCII one has its non-ASCII spaces mapped to a plain space and the
-// characters "commonly mapped to nothing" removed; and a password that is not
-// valid UTF-8, that prepares to nothing, or that still holds a prohibited
-// character falls back to the raw bytes.
-//
-// One step is left out: Unicode NFKC normalization, which needs tables the
-// standard library does not carry. A password that normalization would change
-// - compatibility forms such as fullwidth letters or ligatures, or a letter
-// followed by a combining accent - will not authenticate; one already in
-// normal form, the usual case, does.
+// saslPrep implements the PostgreSQL SCRAM password profile (RFC 4013).
+// The server uses the original bytes if preparation would reject a password.
+// Mapping precedes NFKC. Prohibited and unassigned output, and the
+// bidirectional rules, are checked only after normalization.
 func saslPrep(password string) string {
 	ascii := true
 	for i := 0; i < len(password); i++ {
@@ -44,12 +32,22 @@ func saslPrep(password string) string {
 			b.WriteRune(r)
 		}
 	}
-	prepared := b.String()
+	prepared := nfkc(b.String())
 	if prepared == "" {
 		return password
 	}
+	var ltr, rtl bool
 	for _, r := range prepared {
-		if inRanges(r, prohibited) || isNonCharacter(r) {
+		if inRanges(r, prohibited) || isNonCharacter(r) || inRanges(r, unassigned[:]) {
+			return password
+		}
+		rtl = rtl || inRanges(r, rightToLeft[:])
+		ltr = ltr || inRanges(r, leftToRight[:])
+	}
+	if rtl {
+		first, _ := utf8.DecodeRuneInString(prepared)
+		last, _ := utf8.DecodeLastRuneInString(prepared)
+		if ltr || !inRanges(first, rightToLeft[:]) || !inRanges(last, rightToLeft[:]) {
 			return password
 		}
 	}
@@ -60,12 +58,8 @@ func saslPrep(password string) string {
 type runeRange struct{ lo, hi rune }
 
 func inRanges(r rune, table []runeRange) bool {
-	for _, rr := range table {
-		if r >= rr.lo && r <= rr.hi {
-			return true
-		}
-	}
-	return false
+	i := sort.Search(len(table), func(i int) bool { return table[i].hi >= r })
+	return i < len(table) && table[i].lo <= r
 }
 
 // nonASCIISpace is RFC 3454 table C.1.2, mapped to SPACE.

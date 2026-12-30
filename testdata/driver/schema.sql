@@ -1,0 +1,52 @@
+CREATE EXTENSION citext;
+CREATE TYPE tone AS ENUM ('light', 'dark');
+CREATE DOMAIN item_count AS integer CHECK (VALUE >= 0);
+
+CREATE TABLE required_sample (
+    flag boolean NOT NULL,
+    small_value smallint NOT NULL,
+    regular integer NOT NULL,
+    big_value bigint NOT NULL,
+    object_ref oid NOT NULL,
+    approx real NOT NULL,
+    precise double precision NOT NULL,
+    words text NOT NULL,
+    short_text varchar(15) NOT NULL,
+    padded char(3) NOT NULL,
+    alias_name name NOT NULL,
+    folded citext NOT NULL,
+    data bytea NOT NULL,
+    birthday date NOT NULL,
+    clock_time time NOT NULL,
+    zoned_time timetz NOT NULL,
+    wall timestamp NOT NULL,
+    instant timestamptz NOT NULL,
+    elapsed interval NOT NULL,
+    doc json NOT NULL,
+    bin_doc jsonb NOT NULL,
+    identifier uuid NOT NULL,
+    amount numeric NOT NULL,
+    price money NOT NULL,
+    address inet NOT NULL,
+    block cidr NOT NULL,
+    hardware macaddr NOT NULL,
+    long_hardware macaddr8 NOT NULL,
+    shade tone NOT NULL,
+    quantity item_count NOT NULL,
+    span int4range NOT NULL,
+    flags boolean[] NOT NULL,
+    small_list smallint[] NOT NULL,
+    medium_list integer[] NOT NULL,
+    big_list bigint[] NOT NULL,
+    reals real[] NOT NULL,
+    doubles double precision[] NOT NULL,
+    texts text[] NOT NULL,
+    varchars varchar[] NOT NULL,
+    fixed_list char(3)[] NOT NULL,
+    names name[] NOT NULL,
+    folded_list citext[] NOT NULL,
+    identifiers uuid[] NOT NULL,
+    amounts numeric[] NOT NULL
+);
+
+CREATE TABLE optional_sample AS TABLE required_sample WITH NO DATA;

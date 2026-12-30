@@ -18,14 +18,15 @@ import (
 const maxScramIterations = 1 << 24
 
 // scramClient runs the client side of one SCRAM-SHA-256 exchange (RFC 5802,
-// RFC 7677) without channel binding, which is what PostgreSQL's SASL
-// authentication speaks. PostgreSQL takes the user name from the startup
-// message and ignores the one inside SCRAM, so user is normally empty.
+// RFC 7677), optionally with channel binding. PostgreSQL takes the user name
+// from the startup message and ignores the one inside SCRAM, so user is
+// normally empty.
 type scramClient struct {
 	user     string
 	password string
 
-	gs2             string // "n,," - no channel binding
+	gs2             string
+	binding         []byte
 	clientNonce     string
 	clientFirstBare string
 	serverSignature []byte
@@ -80,7 +81,7 @@ func (s *scramClient) clientFinal(serverFirst []byte) ([]byte, error) {
 	storedKey := sha256.Sum256(clientKey)
 
 	withoutProof := "c=" +
-		base64.StdEncoding.EncodeToString([]byte(s.gs2)) +
+		base64.StdEncoding.EncodeToString(append([]byte(s.gs2), s.binding...)) +
 		",r=" + serverNonce
 	authMessage := s.clientFirstBare + "," + string(serverFirst) + "," + withoutProof
 
@@ -126,10 +127,10 @@ func (s *scramClient) verifyServer(serverFinal []byte) error {
 // attribute m are refused; any other extension is ignored, as RFC 5802 asks.
 func parseServerFirst(msg string) (nonce string, salt []byte, iters int, err error) {
 	seen := map[string]bool{}
-	for _, part := range strings.Split(msg, ",") {
+	for part := range strings.SplitSeq(msg, ",") {
 		k, v, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
+		if !ok || len(k) != 1 {
+			return "", nil, 0, fmt.Errorf("pgwire: scram: invalid server attribute")
 		}
 		if seen[k] {
 			return "", nil, 0, fmt.Errorf("pgwire: scram: repeated attribute %q", k)

@@ -17,11 +17,11 @@ import (
 type Config struct {
 	Host     string // host name, IP or absolute socket directory
 	Port     string // server port, defaults to 5432
-	User     string
-	Password string
+	User     string // login role
+	Password string // password for authentication
 	Database string // defaults to the user name, like the server does
 
-	// SSLMode is disable, prefer (default), require, verify-ca or
+	// SSLMode is disable, allow, prefer (default), require, verify-ca or
 	// verify-full.
 	SSLMode string
 
@@ -30,19 +30,24 @@ type Config struct {
 	// managed databases, which hand out their own CA file.
 	SSLRootCert string
 
-	// ConnectTimeout bounds connecting and authenticating; zero leaves it to
-	// the context given to Dial.
+	// SSLCert and SSLKey name a client certificate and its private key.
+	SSLCert, SSLKey string
+
+	// ChannelBinding controls SCRAM channel binding over TLS.
+	ChannelBinding string
+
+	// ConnectTimeout bounds dialing and authentication. Zero selects 30
+	// seconds. An earlier context deadline always takes precedence.
 	ConnectTimeout time.Duration
 }
 
-// ParseURL parses a postgres:// (or postgresql://) connection URL of the
-// usual shape:
+// ParseURL parses the connection URL used by the compiler and migrations.
 //
 //	postgres://user:password@host:5432/dbname?sslmode=disable
 //
 // The query parameters understood are host, port, sslmode (disable, prefer - the
 // default -, require, verify-ca, verify-full), sslrootcert and
-// connect_timeout. A parameter that asks for a protection pgc does not
+// connect_timeout. A parameter that asks for a protection the command does not
 // provide - client certificates, channel_binding=require, a revocation list,
 // GSS encryption - is an error rather than ignored: a connection must not
 // look safer than it is. Other parameters, written for other tools
@@ -124,6 +129,7 @@ func ParseURL(dsn string) (Config, error) {
 		}
 	}
 	cfg.SSLRootCert = query.Get("sslrootcert")
+	cfg.ChannelBinding = query.Get("channel_binding")
 	if cfg.network() == "unix" {
 		if cfg.SSLRootCert != "" || (cfg.SSLMode != "prefer" && cfg.SSLMode != "disable") {
 			return Config{}, errors.New("pgwire: TLS is unavailable on Unix sockets")
