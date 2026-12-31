@@ -1025,8 +1025,9 @@ type OrdersWithBuyerRow struct {
 columns that is exactly the table's full column set - side by side, in any
 order (`u.*` always qualifies). Repeat the annotation
 to embed several tables; give fields explicit names with `as` when embedding
-the same table twice. A bare table name that exists in more than one schema
-must be qualified (`public.users`). An annotation that matches nothing is an
+the same table twice. When several schemas have a table of that name, a bare
+name means the one the query returns; qualify it (`public.users`) if the query
+returns columns of more than one. An annotation that matches nothing is an
 error that says so.
 
 ## Generated code

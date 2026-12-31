@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -212,6 +213,49 @@ func TestEmbed(t *testing.T) {
 		if !strings.Contains(users, want) {
 			t.Errorf("missing %q:\n%s", want, users)
 		}
+	}
+}
+
+// A table of the same name in another schema, loaded for another query, does
+// not make a bare name ambiguous: the query itself says which one it returns.
+func TestEmbedBareNameInTwoSchemas(t *testing.T) {
+	join := "SELECT o.id, o.user_id, u.id, u.email, u.tags " +
+		"FROM orders o JOIN users u ON u.id = o.user_id"
+	other := "SELECT id FROM audit.users"
+	statements := map[string]*pgwire.Statement{
+		join: {Columns: append(
+			[]pgwire.Column{col(200, 1, "id", 20), col(200, 2, "user_id", 20)},
+			usersFull(100)...)},
+		other: {Columns: []pgwire.Column{col(210, 1, "id", 20)}},
+	}
+	run := func(query string) (string, error) {
+		cfg := testConfig(writeQueries(t, "-- name: AuditIDs :many\n"+other+
+			";\n\n-- name: OrdersWithUser :many\n-- embed: users as Buyer\n"+query+";\n"))
+		cfg.Rename = map[string]string{"audit.users": "AuditUser"}
+		res, err := Run(&featuresDB{statements: statements}, cfg)
+		if err != nil {
+			return "", err
+		}
+		for _, f := range res.Files {
+			if f.Name == "users.sql.go" {
+				return string(f.Data), nil
+			}
+		}
+		return "", errors.New("no users.sql.go")
+	}
+	users, err := run(join)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(users, "Buyer  User") {
+		t.Errorf("the public table was not embedded:\n%s", users)
+	}
+
+	// Both tables in one result: only the author can say which is meant.
+	both := "SELECT u.id, u.email, u.tags, a.id AS audit_id FROM users u, audit.users a"
+	statements[both] = &pgwire.Statement{Columns: append(usersFull(100), col(210, 1, "audit_id", 20))}
+	if _, err := run(both); err == nil || !strings.Contains(err.Error(), "is ambiguous") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

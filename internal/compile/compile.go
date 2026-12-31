@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -286,11 +287,15 @@ func (c *compiler) outerTables(sql string) map[uint32]bool {
 
 	oids := map[uint32]bool{}
 	for _, m := range matches {
-		table, err := c.tableByName(m[1])
-		if err != nil {
+		tables := c.tablesNamed(m[1])
+		if len(tables) == 0 {
 			return nil
 		}
-		oids[table.OID] = true
+		// A namesake from another schema only matters to a query that
+		// returns its columns too; then the warning covers both.
+		for _, t := range tables {
+			oids[t.OID] = true
+		}
 	}
 	return oids
 }
@@ -456,7 +461,7 @@ func (c *compiler) compileRet(q qfQuery, st *pgwire.Statement) (gen.Ret, error) 
 
 	for i := 0; i < len(cols); {
 		if len(embeds) > 0 {
-			table, err := c.tableByName(embeds[0].Table)
+			table, err := c.tableByName(embeds[0].Table, cols)
 			if err != nil {
 				return gen.Ret{}, err
 			}
@@ -519,23 +524,40 @@ func (c *compiler) compileRet(q qfQuery, st *pgwire.Statement) (gen.Ret, error) 
 	return gen.Ret{Kind: gen.RetRow, Type: q.Name + "Row", Fields: fields}, nil
 }
 
-// tableByName finds a loaded table by name, optionally schema-qualified.
-func (c *compiler) tableByName(name string) (*catalog.Table, error) {
-	var found *catalog.Table
+// tablesNamed lists the loaded tables of a name, optionally schema-qualified.
+func (c *compiler) tablesNamed(name string) []*catalog.Table {
+	var out []*catalog.Table
 	for _, t := range c.cat.Tables() {
 		if t.Name == name || t.Schema+"."+t.Name == name {
-			if found != nil {
-				return nil, fmt.Errorf(
-					"embed %s is ambiguous; qualify it as schema.table", name)
-			}
-			found = t
+			out = append(out, t)
 		}
 	}
-	if found == nil {
+	return out
+}
+
+// tableByName finds a loaded table by name, optionally schema-qualified. When
+// several schemas have a table of that name, the one the query returns columns
+// of is meant; the name is ambiguous only when more than one of them is.
+func (c *compiler) tableByName(name string, cols []pgwire.Column) (*catalog.Table, error) {
+	named := c.tablesNamed(name)
+	var used []*catalog.Table
+	for _, t := range named {
+		if slices.ContainsFunc(cols, func(col pgwire.Column) bool { return col.TableOID == t.OID }) {
+			used = append(used, t)
+		}
+	}
+	if len(named) > 1 && len(used) > 0 {
+		named = used
+	}
+	switch len(named) {
+	case 0:
 		return nil, fmt.Errorf(
 			"embed %s: the query returns no columns of that table", name)
+	case 1:
+		return named[0], nil
 	}
-	return found, nil
+	return nil, fmt.Errorf(
+		"embed %s is ambiguous; qualify it as schema.table", name)
 }
 
 // sameTable returns the loaded table when every column originates from the
