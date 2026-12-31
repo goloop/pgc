@@ -25,6 +25,7 @@ var acronyms = []string{
 // The zero value is not usable; build one with NewNamer.
 type Namer struct {
 	initialisms map[string]bool
+	reserved    map[string]bool // package selectors and array adapters in use
 }
 
 // NewNamer returns a Namer that spells the built-in initialisms in full caps,
@@ -185,7 +186,7 @@ func (n *Namer) paramName(s string) string {
 // SQL constant, the adapter types, each name spelled in a parameter or result
 // type, and Go's predeclared identifiers.
 func (n *Namer) paramNames(q Query) []string {
-	taken := map[string]bool{lowerFirst(q.Name): true}
+	taken := map[string]bool{n.constName(q.Name): true}
 	for name := range bodyIdents {
 		taken[name] = true
 	}
@@ -254,6 +255,51 @@ var predeclared = map[string]bool{
 var bodyIdents = map[string]bool{
 	"q": true, "ctx": true, "row": true, "rows": true, "res": true,
 	"err": true, "arg": true,
+}
+
+// constIdents are names a package-level constant cannot take: the imports of
+// the generated files, what every method body refers to before its own
+// variables, and the built-ins the generated code relies on.
+var constIdents = map[string]bool{
+	"context": true, "iter": true, "sql": true, "time": true, "json": true,
+	"driver": true, "fmt": true, "strconv": true, "strings": true,
+	"q": true, "ctx": true, "arg": true,
+	"any": true, "bool": true, "byte": true, "error": true,
+	"float32": true, "float64": true, "int": true, "int8": true,
+	"int16": true, "int32": true, "int64": true, "rune": true,
+	"string": true, "uint": true, "uint8": true, "uint16": true,
+	"uint32": true, "uint64": true, "uintptr": true,
+	"true": true, "false": true, "nil": true,
+	"append": true, "len": true, "make": true,
+}
+
+// reserve records the names one generated package takes beside its queries.
+func (n *Namer) reserve(in Input) {
+	n.reserved = map[string]bool{}
+	for expr := range in.TypeImports {
+		selector, _, _ := strings.Cut(expr, ".")
+		n.reserved[selector] = true
+	}
+	for _, helper := range in.ArrayHelpers {
+		n.reserved[helper] = true
+	}
+}
+
+// constName names the constant that holds a query's SQL: GetUser becomes
+// getUser. A name the generated code needs for something else gets a suffix,
+// so a query may be called Type or Append.
+func (n *Namer) constName(query string) string {
+	name := lowerFirst(query)
+	if goKeywords[name] || constIdents[name] || n.reserved[name] {
+		return name + "SQL"
+	}
+	return name
+}
+
+// firstLetter is the lowered first letter of an identifier.
+func firstLetter(s string) string {
+	r, _ := utf8.DecodeRuneInString(s)
+	return string(unicode.ToLower(r))
 }
 
 // lowerFirst lowers the first letter of an already-camel identifier:

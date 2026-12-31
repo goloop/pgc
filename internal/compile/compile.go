@@ -6,6 +6,7 @@ package compile
 
 import (
 	"fmt"
+	"go/token"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -87,6 +88,10 @@ func Run(db DB, cfg config.Config) (*Result, error) {
 // The description may have come from a live connection or from a recorded
 // snapshot; from here on nothing can tell the difference.
 func Build(cfg config.Config, ds []Described, cat *catalog.Catalog) (*Result, error) {
+	if !token.IsIdentifier(cfg.Package) || cfg.Package == "_" {
+		return nil, fmt.Errorf("config: %q is not a Go package name; set "+
+			"\"package\" (it defaults to the last element of \"out\")", cfg.Package)
+	}
 	c := &compiler{
 		cfg: cfg, cat: cat,
 		namer:       gen.NewNamer(cfg.Initialisms...),
@@ -95,7 +100,11 @@ func Build(cfg config.Config, ds []Described, cat *catalog.Catalog) (*Result, er
 		helpers:     map[string]bool{},
 		typeImports: map[string]string{},
 		importSel:   map[string]string{},
-		selUsed:     map[string]string{},
+		// The generated files import these under their own names.
+		selUsed: map[string]string{
+			"context": "context", "iter": "iter", "time": "time",
+			"json": "encoding/json", "sql": "database/sql",
+		},
 		importAlias: map[string]string{},
 	}
 	files := map[string]*gen.SrcFile{}
@@ -281,7 +290,8 @@ func (c *compiler) outerTables(sql string) map[uint32]bool {
 	}
 
 	matches := leftJoinRe.FindAllStringSubmatch(sql, -1)
-	if len(matches) == 0 {
+	if len(matches) == 0 || len(matches) != len(outerJoinRe.FindAllString(sql, -1)) {
+		// None, or one that joins a subquery or a quoted name.
 		return nil
 	}
 

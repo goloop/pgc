@@ -381,7 +381,8 @@ func docFor(q qfQuery) string {
 	if q.Doc != "" {
 		doc := q.Doc
 		if !strings.HasPrefix(doc, q.Name+" ") {
-			doc = q.Name + " " + strings.ToLower(doc[:1]) + doc[1:]
+			r, size := utf8.DecodeRuneInString(doc)
+			doc = q.Name + " " + string(unicode.ToLower(r)) + doc[size:]
 		}
 		if !strings.HasSuffix(doc, ".") {
 			doc += "."

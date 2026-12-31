@@ -7,6 +7,7 @@ package gen
 import (
 	"fmt"
 	"go/format"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,6 +177,7 @@ func Render(in Input) ([]OutFile, error) {
 	if in.Namer == nil {
 		in.Namer = NewNamer()
 	}
+	in.Namer.reserve(in)
 
 	add := func(name string, src string) error {
 		formatted, err := format.Source([]byte(src))
@@ -275,7 +277,7 @@ func emitModels(in Input) string {
 		}
 		b.WriteString(")\n")
 
-		recv := strings.ToLower(e.Name[:1])
+		recv := firstLetter(e.Name)
 		var consts []string
 		for _, v := range e.Values {
 			consts = append(consts, v.Name)
@@ -283,9 +285,14 @@ func emitModels(in Input) string {
 
 		fmt.Fprintf(&b, "\n// Valid reports whether %s is one of the %s values.\n",
 			recv, e.DBName)
-		fmt.Fprintf(&b, "func (%s %s) Valid() bool {\n\tswitch %s {\n\tcase %s:\n"+
-			"\t\treturn true\n\t}\n\treturn false\n}\n",
-			recv, e.Name, recv, strings.Join(consts, ", "))
+		if len(consts) == 0 {
+			fmt.Fprintf(&b, "func (%s %s) Valid() bool { return false }\n",
+				recv, e.Name)
+		} else {
+			fmt.Fprintf(&b, "func (%s %s) Valid() bool {\n\tswitch %s {\n\tcase %s:\n"+
+				"\t\treturn true\n\t}\n\treturn false\n}\n",
+				recv, e.Name, recv, strings.Join(consts, ", "))
+		}
 
 		fmt.Fprintf(&b, "\n// %sValues lists the %s values, in declaration order. "+
 			"The slice is\n// a fresh copy on every call.\n", e.Name, e.DBName)
@@ -360,6 +367,19 @@ func queryTypes(q Query) []string {
 	return types
 }
 
+// usesPackage reports whether a type expression names a type of the standard
+// package with that selector: "time" is in *time.Time, not in mytime.Stamp.
+func usesPackage(expr, selector string) bool {
+	for _, m := range selectorRe.FindAllStringSubmatch(expr, -1) {
+		if m[1] == selector {
+			return true
+		}
+	}
+	return false
+}
+
+var selectorRe = regexp.MustCompile(`([\pL_][\pL\pN_]*)\.`)
+
 // emitImports renders the import block: the base imports plus whatever the
 // type expressions require, standard library first, other modules after a
 // blank line.
@@ -369,13 +389,13 @@ func emitImports(in Input, base []string, types []string) string {
 		need[imp] = true
 	}
 	for _, t := range types {
-		if strings.Contains(t, "time.") {
+		if usesPackage(t, "time") {
 			need["time"] = true
 		}
-		if strings.Contains(t, "json.") {
+		if usesPackage(t, "json") {
 			need["encoding/json"] = true
 		}
-		if strings.Contains(t, "sql.") {
+		if usesPackage(t, "sql") {
 			need["database/sql"] = true
 		}
 		if imp := in.TypeImports[bareType(t)]; imp != "" {
@@ -449,7 +469,7 @@ func external(imp string) bool {
 
 // emitQuery renders one const + optional structs + the method.
 func emitQuery(b *strings.Builder, in Input, q Query) {
-	constName := lowerFirst(q.Name)
+	constName := in.Namer.constName(q.Name)
 	fmt.Fprintf(b, "\nconst %s = %s\n", constName, backquote(q.SQL))
 
 	// Params struct from four arguments up.
@@ -646,7 +666,7 @@ func scanArgs(n *Namer, varName string, ret Ret) string {
 func itemVarName(ret Ret) string {
 	switch ret.Kind {
 	case RetModel:
-		return strings.ToLower(ret.Type[:1])
+		return firstLetter(ret.Type)
 	case RetRow:
 		return "r"
 	default:
