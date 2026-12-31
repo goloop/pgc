@@ -151,7 +151,8 @@ func signUp(ctx context.Context, pool *sql.DB, jobs *queue.Client, email, name s
 одразу після фіксації транзакції. Черга тримає таблиці у власній схемі
 з власними міграціями, поруч із тими, які застосовує `pgc migrate`.
 pgc не потребує черги, а черга не потребує pgc. Дивись
-[довідник](DOC.UK.md#фонові-завдання).
+[налаштування спільного пулу](https://github.com/goloop/queue/blob/v1/README.UK.md#разом-із-pgc)
+і [довідник](DOC.UK.md#фонові-завдання).
 
 ## Команди
 

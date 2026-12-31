@@ -152,7 +152,8 @@ Here `Welcome` is a job type with a `Kind()` method. Pass the driver's
 soon as its transaction commits. The queue keeps its tables in its own
 schema with its own migrations, next to the ones `pgc migrate` applies.
 pgc does not need the queue, and the queue does not need pgc. See the
-[reference](DOC.md#background-jobs).
+[setup of one pool for both](https://github.com/goloop/queue#using-with-pgc)
+and the [reference](DOC.md#background-jobs).
 
 ## Commands
 
