@@ -25,7 +25,7 @@ pgc is stable from v1: the commands and their exit codes, `pgc.json`, the
 `pgc.lock.json` format, the migration history table, the connection URL and the
 shape of the generated code do not change incompatibly within v1. The
 "Compatibility" section of [DOC.md](DOC.md#compatibility) spells out what that
-covers. Pin the version in CI (`@v1.2.1` rather than `@latest`).
+covers. Pin the version in CI (`@v1.3.0` rather than `@latest`).
 
 Building from source requires Go 1.24 or newer. Prebuilt binaries for
 Linux, macOS and Windows are attached to the
@@ -231,8 +231,9 @@ PGC_DATABASE_URL="postgres://postgres:test@127.0.0.1:55432/postgres?sslmode=disa
 
 MIT - see [LICENSE](LICENSE).
 
-## Release v1.2.1
+## Release v1.3.0
 
-Go times are now truncated to the microseconds PostgreSQL stores. The `pg`
-driver package for `database/sql` was added in v1.2.0.
+The `pg` driver now reuses named statements for ordinary queries, so small
+queries and joins skip a repeated parse and plan. Set `conservative_plans=true`
+before changing column types under a running application.
 See [CHANGELOG.md](CHANGELOG.md) for details.

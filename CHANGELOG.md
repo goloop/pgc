@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
 ### Added
 - Use `conservative_plans=true` or `Config.ConservativePlans` to keep the
   earlier cache policy when changing column types in a running application.

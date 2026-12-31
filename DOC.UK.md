@@ -1088,7 +1088,7 @@ q.WithTx(tx).DeleteUser(..) // *sql.Tx теж задовольняє
 `pgc.lock.json`:
 
 ```sh
-go install github.com/goloop/pgc@v1.2.1   # запінити інструмент (і Go в CI)
+go install github.com/goloop/pgc@v1.3.0   # запінити інструмент (і Go в CI)
 pgc check              # падає, коли закомічений пакет розійшовся із запитами
 ```
 
@@ -1097,7 +1097,7 @@ pgc check              # падає, коли закомічений пакет 
 ```sh
 docker run -d --name ci-pg -e POSTGRES_PASSWORD=ci -p 5432:5432 postgres:17-alpine
 export PGC_DATABASE_URL="postgres://postgres:ci@localhost:5432/postgres?sslmode=disable"
-go install github.com/goloop/pgc@v1.2.1
+go install github.com/goloop/pgc@v1.3.0
 pgc migrate
 pgc migrate status     # падає, коли історія потребує уваги
 pgc verify             # падає, коли pgc.lock.json і схема розійшлись
@@ -1154,10 +1154,12 @@ nullable, доки не перевизначені. Батчі та COPY не г
 вивід `COPY ... TO STDOUT` відкидається. CLI обмежує зібрані результати
 запитів до каталогу до 64 MiB і відкидає рядки, які повертає міграція.
 
-## Реліз v1.2.1
+## Реліз v1.3.0
 
-Значення часу Go тепер обрізаються до мікросекунд, які зберігає PostgreSQL.
-Пакет драйвера `pg` для `database/sql` додано у v1.2.0.
+Драйвер `pg` тепер повторно використовує іменовані запити для звичайного SQL,
+тому дрібні запити й з'єднання таблиць не розбираються і не плануються щоразу
+заново. Перед зміною типів колонок під працюючим застосунком увімкни
+`conservative_plans=true`.
 Подробиці в [CHANGELOG.md](CHANGELOG.md).
 
 Задайте `PGC_DATABASE_URL`, щоб запустити інтеграційні тести на тимчасовому сервері PostgreSQL. Тести створюють окремі бази та перевіряють міграції, блокування й генерацію без підключення за збереженим lock-файлом. У CI ці сценарії виконуються на PostgreSQL 17.
