@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/goloop/pgc/pg"
@@ -44,6 +45,7 @@ func (b *backend) closeStatement(c net.Conn, name string) {
 func TestBindFailureReplay(t *testing.T) {
 	const q = "INSERT INTO app.events VALUES($1::int)"
 	const lookup = "SERROR\x00C26000\x00Mmissing\x00RFetchPreparedStatement\x00"
+	const revalidate = "SERROR\x00C0A000\x00Mchanged result\x00RRevalidateCachedQuery\x00"
 	for _, tc := range []struct {
 		name, diagnostic, code string
 		bound, retry           bool
@@ -53,7 +55,14 @@ func TestBindFailureReplay(t *testing.T) {
 		{"during-execute", lookup, "26000", true, false},
 		{"no-origin", "SERROR\x00C26000\x00Mmissing\x00", "26000", false, false},
 		{"nested", lookup + "Wwhile calling function\x00", "26000", false, false},
+		{"missing-other-source", lookup + "Fother.c\x00", "26000", false, false},
 		{"changed-type", "SERROR\x00C42804\x00Mchanged type\x00", "42804", false, false},
+		{"result", revalidate, "", false, true},
+		{"result-during-execute", revalidate, "0A000", true, false},
+		{"result-nested", revalidate + "Wfunction call\x00", "0A000", false, false},
+		{"result-inner-query", revalidate + "qselect 1\x00", "0A000", false, false},
+		{"result-other-source", revalidate + "Fother.c\x00", "0A000", false, false},
+		{"unsupported", "SERROR\x00C0A000\x00Mchanged result\x00", "0A000", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := scripted(t)
@@ -83,6 +92,9 @@ func TestBindFailureReplay(t *testing.T) {
 				}
 				if tc.code == "" {
 					b.acknowledgeBatch(c)
+					if tc.diagnostic == revalidate {
+						b.closeStatement(c, name)
+					}
 				} else {
 					b.send(c, '1', "")
 					b.send(c, 'E', tc.diagnostic+"\x00")
@@ -120,7 +132,7 @@ func TestInterruptedBinding(t *testing.T) {
 	const q = "INSERT INTO payloads VALUES ($1)"
 	for _, phase := range []string{"describe", "lookup", "execute", "server-error"} {
 		t.Run(phase, func(t *testing.T) {
-			b := scripted(t)
+			b := scriptedMode(t, true)
 			done := make(chan error, 1)
 			go func() { _, err := b.db.ExecContext(t.Context(), q, []byte{0, 1}); done <- err }()
 			c := b.startup()
@@ -162,5 +174,41 @@ func TestInterruptedBinding(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestTerminationDuringBindRecovery(t *testing.T) {
+	b := scripted(t)
+	done := make(chan error, 1)
+	exec := func() {
+		_, err := b.db.ExecContext(t.Context(), "INSERT INTO events VALUES ($1)", 1)
+		done <- err
+	}
+	go exec()
+	c := b.startup()
+	b.namedBatch(c)
+	b.acknowledgeBatch(c)
+	if err := b.wait(done); err != nil {
+		t.Fatal(err)
+	}
+	go exec()
+	for _, kind := range []byte("BES") {
+		b.packet(c, kind)
+	}
+	b.send(c, 'E', "SERROR\x00C0A000\x00Mchanged result\x00RRevalidateCachedQuery\x00\x00")
+	b.send(c, 'E', "SFATAL\x00C57P01\x00Mterminated\x00\x00")
+	c.Close()
+	err := b.wait(done)
+	var se *pg.Error
+	if !errors.As(err, &se) || se.Code != "57P01" || !strings.Contains(err.Error(), "0A000") ||
+		errors.Is(err, pg.ErrOutcomeUnknown) || errors.Is(err, driver.ErrBadConn) || b.db.Stats().Idle != 0 {
+		t.Fatal(err)
+	}
+	go func() { done <- b.db.PingContext(t.Context()) }()
+	c = b.startup()
+	b.query(c, "SELECT 1")
+	b.result(c, "SELECT 1", "I")
+	if err := b.wait(done); err != nil {
+		t.Fatal(err)
 	}
 }

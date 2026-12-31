@@ -7,9 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Use `conservative_plans=true` or `Config.ConservativePlans` to keep the
+  earlier cache policy when changing column types in a running application.
+- Set `plan_cache_mode` in the connection string to select a PostgreSQL
+  planning policy. The driver leaves the server default in place.
+
 ### Changed
+- Reuse named statements by default for inferred parameters, unqualified
+  tables, joins and queries beginning with `WITH`. A cache hit skips the
+  separate description for times, byte slices and arrays. Known result
+  types can use binary dates and timestamps with the same Scan values.
+- Refresh a statement on first use one minute after Parse. Changes on an
+  independent connection can leave old input types in use until then.
+  An implicit cast can silently change a value during that interval.
 - Decode `timestamp` and `timestamptz` text with fewer steps. The driver
   reads a typical value in less than half the time.
+
+### Fixed
+- Invalidate plans after schema or relevant session changes, including
+  rollback of temporary changes. Connections sharing a connector also
+  learn of schema changes seen by their peers.
+- Outside a transaction, prepare again once for a confirmed change of
+  result type before execution when the input conversions are safe.
+  A transaction still receives the server error.
+- Keep both server diagnostics if the session is terminated while
+  recovering from a statement error.
 
 ## [1.2.1] - 2026-12-31
 

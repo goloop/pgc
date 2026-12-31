@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -102,15 +103,18 @@ func TestIntegrationPlanLifetime(t *testing.T) {
 func TestIntegrationInvalidPlan(t *testing.T) {
 	ctx := t.Context()
 	c := session(t, database(t))
-	run(t, c, "CREATE TEMP TABLE evolving (id int PRIMARY KEY)")
+	ddl := session(t, database(t))
+	table := fmt.Sprintf("public.evolving_%d", time.Now().UnixNano())
+	run(t, ddl, "CREATE TABLE "+table+" (id int PRIMARY KEY)")
+	defer run(t, ddl, "DROP TABLE "+table)
 	// The relation is qualified and the input has a fixed type. The
 	// result description can still change while the plan is cached.
-	const query = "INSERT INTO pg_temp.evolving VALUES($1::int) RETURNING *"
+	query := "INSERT INTO " + table + " VALUES($1::int) RETURNING *"
 	var v int
 	if err := c.QueryRowContext(ctx, query, 1).Scan(&v); err != nil || v != 1 {
 		t.Fatal(v, err)
 	}
-	run(t, c, "ALTER TABLE evolving ADD COLUMN label text DEFAULT 'ok'")
+	run(t, ddl, "ALTER TABLE "+table+" ADD COLUMN label text DEFAULT 'ok'")
 	tx, err := c.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +140,7 @@ func TestIntegrationInvalidPlan(t *testing.T) {
 	if got := plans(t, c); !reflect.DeepEqual(got, []string{query}) {
 		t.Fatal(got)
 	}
-	if err := c.QueryRowContext(ctx, "SELECT count(*) FROM evolving").Scan(&v); err != nil || v != 2 {
+	if err := c.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&v); err != nil || v != 2 {
 		t.Fatal(v, err)
 	}
 }
@@ -313,8 +317,12 @@ func TestIntegrationReplacedParameterType(t *testing.T) {
 	args := []string{"green"}
 	// The first use after replacement must already see the new OID.
 	run(t, c, query, args)
-	if got := plans(t, c); len(got) != 0 {
-		t.Fatal("stale parameter type retained", got)
+	if got := plans(t, c); !reflect.DeepEqual(got, []string{query}) {
+		t.Fatal("replacement not cached", got)
+	}
+	var correct bool
+	if err := c.QueryRowContext(ctx, "SELECT parameter_types[1] = 'pg_temp.shade[]'::regtype FROM pg_prepared_statements").Scan(&correct); err != nil || !correct {
+		t.Fatal("stale parameter type retained", err)
 	}
 	var count int
 	if err := c.QueryRowContext(ctx, query, args).Scan(&count); err != nil || count != 1 {

@@ -75,6 +75,33 @@ func NeedsType(id uint32, value any) bool {
 	return false
 }
 
+// ArrayValues captures elements that might call a Valuer during Bind.
+// A replacement plan can require a different array encoding. Reuse the
+// converted values without calling user code a second time. Ordinary
+// slices of primitive values need no copy.
+func ArrayValues(value any) ([]any, error) {
+	v := reflect.ValueOf(value)
+	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+		return nil, nil
+	}
+	e := v.Type().Elem()
+	if e.Kind() != reflect.Interface && e.Kind() != reflect.Pointer && !e.Implements(reflect.TypeFor[driver.Valuer]()) {
+		return nil, nil
+	}
+	items := make([]any, v.Len())
+	for i := range items {
+		item, err := Normalize(v.Index(i).Interface())
+		if err != nil {
+			return nil, fmt.Errorf("pgtype: element %d: %w", i+1, err)
+		}
+		if b, ok := item.(valuerBytes); ok {
+			item = valuerBytes(bytes.Clone(b))
+		}
+		items[i] = item
+	}
+	return items, nil
+}
+
 // Parameter is the encoded input to a Bind. NullTokens means that the
 // driver emitted unquoted NULL elements in a text array. Such elements
 // need array_nulls=on. Explicit array literals belong to their caller.

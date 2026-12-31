@@ -201,6 +201,14 @@ func (x *exchange) response(typ byte, body []byte, err error) (byte, []byte, err
 	}
 	typ, body, err = x.receive()
 	if err == nil {
+		// Termination can interrupt recovery between the command's
+		// ErrorResponse and Sync. There will be no ReadyForQuery. Keep
+		// both diagnostics and retire the connection without replay.
+		if typ == 'E' {
+			if last := parseServerError(body); last != nil && last.fatal() {
+				return 0, nil, x.fail(errors.Join(last, server))
+			}
+		}
 		if typ != 'Z' {
 			err = errors.New("pgwire: expected ReadyForQuery after error")
 		} else {

@@ -25,6 +25,10 @@ type backend struct {
 }
 
 func scripted(t *testing.T) *backend {
+	return scriptedMode(t, false)
+}
+
+func scriptedMode(t *testing.T, conservative bool) *backend {
 	t.Helper()
 	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -32,7 +36,8 @@ func scripted(t *testing.T) *backend {
 	}
 	t.Cleanup(func() { l.Close() })
 	db, err := pg.OpenDB(pg.Config{
-		Host: "127.0.0.1", Port: uint16(l.Addr().(*net.TCPAddr).Port),
+		ConservativePlans: conservative,
+		Host:              "127.0.0.1", Port: uint16(l.Addr().(*net.TCPAddr).Port),
 		User: "test", Password: "test", SSLMode: "disable", ConnectTimeout: 3 * time.Second,
 		RuntimeParams: map[string]string{"application_name": "probe"},
 	})
@@ -128,7 +133,7 @@ func (b *backend) wait(done <-chan error) error {
 func TestLostAcknowledgement(t *testing.T) {
 	for _, op := range []string{"write", "execute", "commit", "partial", "before-ready"} {
 		t.Run(op, func(t *testing.T) {
-			b := scripted(t)
+			b := scriptedMode(t, op != "execute")
 			done := make(chan error, 1)
 			ctx := t.Context()
 			go func() {
@@ -188,7 +193,7 @@ func TestLostAcknowledgement(t *testing.T) {
 func TestCancelJoinsSideConnection(t *testing.T) {
 	for _, ack := range []bool{false, true} {
 		t.Run(map[bool]string{true: "cancelled", false: "late"}[ack], func(t *testing.T) {
-			b := scripted(t)
+			b := scriptedMode(t, true)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan error, 1)
@@ -235,7 +240,7 @@ func TestCancelJoinsSideConnection(t *testing.T) {
 }
 
 func TestRowsCloseStalledFrame(t *testing.T) {
-	b := scripted(t)
+	b := scriptedMode(t, true)
 	opened := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
@@ -446,6 +451,60 @@ func (b *backend) describeInput(c net.Conn, id uint32) {
 	b.send(c, 'n', "")
 }
 
+func TestTypedNamedBatches(t *testing.T) {
+	const query = "WITH src AS (SELECT 1) INSERT INTO events(v) SELECT $1 FROM src"
+	for _, tc := range []struct {
+		name    string
+		oid     uint32
+		value   any
+		encoded string
+		binary  bool
+	}{
+		{"time", 1184, time.Date(2026, 2, 3, 12, 0, 0, 456789999, time.FixedZone("east", 5*3600)), "2026-02-03 07:00:00.456789+00:00:00", false},
+		{"bytes", 17, []byte{0, 255}, "\\x00ff", false},
+		{"slice", 1007, []int{10, 12}, "{\"10\",\"12\"}", false},
+		{"binary-slice", 1009, []string{"entry"}, "entry", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := scripted(t)
+			done := make(chan error, 1)
+			var c net.Conn
+			var name string
+			for i := range 3 {
+				go func() { _, err := b.db.ExecContext(t.Context(), query, tc.value); done <- err }()
+				if i == 0 {
+					c = b.startup()
+					n, body, ok := bytes.Cut(b.packet(c, 'P'), []byte{0})
+					name = string(n)
+					if !ok || name == "" || string(body) != query+"\x00\x00\x00" ||
+						string(b.packet(c, 'D')) != "S"+name+"\x00" {
+						t.Fatal("expected a named Parse and Describe")
+					}
+					b.packet(c, 'H')
+					b.describeInput(c, tc.oid)
+				}
+				// From the second execution only Bind, Execute and Sync
+				// are allowed. The same input format must be used each time.
+				prefix := "\x00" + name + "\x00\x00\x00"
+				if tc.binary {
+					prefix = "\x00" + name + "\x00\x00\x01\x00\x01"
+				}
+				p := b.packet(c, 'B')
+				if !bytes.HasPrefix(p, []byte(prefix)) || !bytes.Contains(p, []byte(tc.encoded)) {
+					t.Fatalf("execution %d: bad Bind %q", i, p)
+				}
+				b.packet(c, 'E')
+				b.packet(c, 'S')
+				b.send(c, '2', "")
+				b.result(c, "INSERT 0 1", "I")
+				if err := b.wait(done); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func (b *backend) data(c net.Conn, values ...string) {
 	buf := binary.BigEndian.AppendUint16(nil, uint16(len(values)))
 	for _, v := range values {
@@ -457,7 +516,7 @@ func (b *backend) data(c net.Conn, values ...string) {
 
 func TestArrayParameterDescription(t *testing.T) {
 	const query = "INSERT INTO paint VALUES ($1::color[])"
-	b := scripted(t)
+	b := scriptedMode(t, true)
 	done := make(chan error, 1)
 	var c net.Conn
 	for _, test := range []struct {

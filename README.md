@@ -96,12 +96,14 @@ func create(ctx context.Context, dsn string) error {
 ```
 
 In a service, open one pool at startup and share it. Use `q.WithTx(tx)` to
-run the same methods on a transaction. The driver caches statements with
-stable parameter types per connection and reuses idle sessions without a
-reset query. Finish reading or close the rows before reusing the same
-connection. Pin a `*sql.Conn` for session state and clean it up before
-release, or enable `strict_reset=true`. For transaction pooling, use
-`proxy_mode=true`.
+run the same methods on a transaction. The driver caches statements per
+connection, including inferred parameter types, for up to one minute from
+Parse. If other sessions change column types during normal traffic, use
+`conservative_plans=true` to avoid reusing stale inferred types.
+Idle sessions are reused without a reset query. Finish reading or close
+the rows before reusing the same connection. Pin a `*sql.Conn` for session
+state and clean it up before release, or enable `strict_reset=true`.
+For transaction pooling, use `proxy_mode=true`.
 The [driver reference](DOC.md#sql-driver) covers host selection, time zones,
 streaming COPY, notifications and handling an uncertain write.
 

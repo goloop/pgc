@@ -34,6 +34,10 @@ type Config struct {
 	// StatementCacheCapacity bounds named statements per connection.
 	// Zero selects 128 entries. A negative value disables named statements.
 	StatementCacheCapacity int
+	// ConservativePlans limits reuse to simple scalar statements with
+	// explicit parameter types and qualified relations. Use it when other
+	// sessions change input types while the application is running.
+	ConservativePlans bool
 	// StrictReset sends DISCARD ALL before a pooled connection is reused.
 	StrictReset bool
 	// ProxyMode uses unnamed statements within a single exchange and
@@ -120,15 +124,18 @@ func ParseConfig(dsn string) (Config, error) {
 				return Config{}, errors.New("pg: invalid connect_timeout")
 			}
 			cfg.ConnectTimeout = time.Duration(n) * time.Second
-		case "strict_reset", "proxy_mode":
+		case "strict_reset", "proxy_mode", "conservative_plans":
 			on, err := strconv.ParseBool(v)
 			if err != nil {
 				return Config{}, errDSN
 			}
-			if k == "strict_reset" {
+			switch k {
+			case "strict_reset":
 				cfg.StrictReset = on
-			} else {
+			case "proxy_mode":
 				cfg.ProxyMode = on
+			case "conservative_plans":
+				cfg.ConservativePlans = on
 			}
 		case "statement_cache_capacity":
 			n, err := strconv.ParseUint(v, 10, 16)
@@ -151,7 +158,7 @@ func ParseConfig(dsn string) (Config, error) {
 			"idle_in_transaction_session_timeout", "idle_session_timeout", "transaction_timeout",
 			"options", "timezone", "datestyle", "client_encoding", "intervalstyle", "extra_float_digits",
 			"client_min_messages", "default_transaction_read_only", "default_transaction_isolation",
-			"standard_conforming_strings", "bytea_output", "work_mem", "role":
+			"standard_conforming_strings", "bytea_output", "work_mem", "role", "plan_cache_mode":
 			cfg.RuntimeParams[k] = v
 		default:
 			return Config{}, errors.New("pg: unsupported connection parameter")

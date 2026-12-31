@@ -100,7 +100,7 @@ func (c *Conn) ExecContext(ctx context.Context, query string, args []driver.Name
 			}
 			req.handled = true
 			n, err := c.wire.Copy(ctx, req.statement, req.src, req.dst)
-			return driver.RowsAffected(n), err
+			return driver.RowsAffected(n), c.observe(nil, req.statement, err)
 		}
 	}
 	return c.exec(ctx, query, args, false)
@@ -116,7 +116,7 @@ func (c *Conn) start(ctx context.Context, query string, args []driver.NamedValue
 	if err := c.checkReady(); err != nil {
 		return nil, err
 	}
-	if len(args) == 0 && !prepared {
+	if len(args) == 0 && !prepared && !c.cache.cacheQuery(query) {
 		s, err := c.wire.Simple(ctx, query)
 		if err != nil {
 			return nil, c.observe(s, query, err)
@@ -149,9 +149,13 @@ func (c *Conn) query(ctx context.Context, query string, args []driver.NamedValue
 }
 
 func (c *Conn) command(ctx context.Context, query string) (string, error) {
-	s, err := c.start(ctx, query, nil, false)
-	if err != nil {
+	if err := c.checkReady(); err != nil {
 		return "", err
+	}
+	// Connection management, including Ping, does not use a named plan.
+	s, err := c.wire.Simple(ctx, query)
+	if err != nil {
+		return "", c.observe(s, query, err)
 	}
 	if err := c.observe(s, query, s.Drain()); err != nil {
 		return "", err

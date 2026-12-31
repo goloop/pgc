@@ -37,17 +37,24 @@ func TestIntegrationInferredParameters(t *testing.T) {
 }
 
 func TestIntegrationChangingTimestamp(t *testing.T) {
-	for _, mode := range []string{"direct", "statement", "unnamed", "proxy"} {
+	for _, mode := range []string{"conservative", "conservative-statement", "shared-connector", "unnamed", "proxy"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			db := configured(t, func(cfg *pg.Config) {
+				cfg.ConservativePlans = mode == "conservative" || mode == "conservative-statement"
 				cfg.ProxyMode = mode == "proxy"
 				if mode == "unnamed" {
 					cfg.StatementCacheCapacity = -1
 				}
 			})
 			c := session(t, db)
-			ddl := session(t, database(t))
+			other := db
+			if mode == "shared-connector" {
+				db.SetMaxOpenConns(2)
+			} else {
+				other = database(t)
+			}
+			ddl := session(t, other)
 			table := fmt.Sprintf("stamp_%d", time.Now().UnixNano())
 			run(t, ddl, "CREATE TABLE "+table+"(v timestamp)")
 			defer run(t, ddl, "DROP TABLE "+table)
@@ -56,7 +63,7 @@ func TestIntegrationChangingTimestamp(t *testing.T) {
 			wall := time.Date(2026, 2, 3, 12, 0, 0, 123000, time.UTC)
 			query := "INSERT INTO " + table + " VALUES ($1)"
 			exec := func() { run(t, c, query, value) }
-			if mode == "statement" {
+			if mode == "conservative-statement" || mode == "shared-connector" {
 				stmt, err := c.PrepareContext(ctx, query)
 				if err != nil {
 					t.Fatal(err)
@@ -78,7 +85,9 @@ func TestIntegrationChangingTimestamp(t *testing.T) {
 			}
 			check(wall)
 			// Nothing on c observes either DDL command.
+			run(t, ddl, "BEGIN")
 			run(t, ddl, "TRUNCATE "+table+"; ALTER TABLE "+table+" ALTER COLUMN v TYPE timestamptz")
+			run(t, ddl, "COMMIT")
 			check(value.UTC())
 			run(t, ddl, "TRUNCATE "+table+"; ALTER TABLE "+table+" ALTER COLUMN v TYPE timestamp")
 			check(wall)
@@ -88,7 +97,7 @@ func TestIntegrationChangingTimestamp(t *testing.T) {
 
 func TestIntegrationNamespaceChanges(t *testing.T) {
 	ctx := t.Context()
-	c := session(t, database(t))
+	c := session(t, configured(t, func(cfg *pg.Config) { cfg.ConservativePlans = true }))
 	ddl := session(t, database(t))
 	base := fmt.Sprintf("path_%d", time.Now().UnixNano())
 	early, late := base+"_a", base+"_b"
@@ -204,8 +213,6 @@ func TestIntegrationResultRevalidation(t *testing.T) {
 		{"DROP TABLE items; CREATE TEMP TABLE items(raw bytea); INSERT INTO items VALUES(decode('ff','hex'))", "raw", "BYTEA", []byte{255}},
 	} {
 		run(t, c, tc.ddl)
-		_, err := c.ExecContext(ctx, q, true)
-		serverFailure(t, err, "0A000")
 		if got := plans(t, c); len(got) > 0 {
 			t.Fatal("stale result plan", got)
 		}

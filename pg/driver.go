@@ -2,7 +2,9 @@
 //
 // Import the package to register the driver name "pgc". Use sql.Open with a
 // connection URL or keyword settings, or use ParseConfig and OpenDB to adjust
-// session settings in Go. Reuse sends no reset query by default. Pin a
+// session settings in Go. Named statements reuse inferred types for up to
+// a minute. Use Config.ConservativePlans when other sessions change column
+// types under load. Reuse sends no reset query by default. Pin a
 // sql.Conn for session-scoped state and undo changes before returning it,
 // or enable Config.StrictReset. Use Config.ProxyMode for transaction pooling.
 package pg

@@ -244,7 +244,7 @@ func FuzzCodec(f *testing.F) {
 			t.Skip()
 		}
 		for _, id := range []uint32{boolean, int2OID, int4OID, int8OID, oid, float4, float8, numeric, bytea, date, timestamp, timestamptz, jsonOID, jsonb, text, 1009, 999999} {
-			if Binary(id) {
+			if Binary(id, true) {
 				if value, err := DecodeBinary(id, p); err == nil {
 					encoded, err := Lookup(id).Encode(value)
 					if err != nil {

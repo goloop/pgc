@@ -2,17 +2,10 @@ package pg
 
 import "strings"
 
-// PostgreSQL revalidates a named statement using the original parameter
-// OIDs. Assignment casts can then succeed with a different meaning. Even
-// an unchanged search_path can acquire a new, earlier object. There is no
-// notification that lets a client detect either change on every backend.
-//
-// Only keep names for a conservative subset of SQL. Each parameter has an
-// explicit, stable type, and object references are qualified. Anything
-// outside the subset still runs in one unnamed batch for scalar inputs.
-// This check never rewrites SQL or supplies parameter types to Parse.
+// With parameters (or explicit Prepare), Parse itself enforces the
+// single-statement rule and infers all parameter types.
 func (s *statementCache) planName(query string) string {
-	if s.capacity <= 0 || len(query) > 64<<10 || !stableSQL(query) {
+	if s.capacity <= 0 || len(query) > maxQueryBytes || s.conservative && !stableSQL(query) {
 		return ""
 	}
 	return s.name(query)
@@ -20,6 +13,105 @@ func (s *statementCache) planName(query string) string {
 
 const sqlSpace = " \t\n\r\f\v"
 
+// An argument-free call may be a script. Leave commands and possible
+// scripts to Simple, including ambiguous semicolons in quoted strings.
+// Inspecting the statement list must not add the inspection to that list.
+func (s *statementCache) cacheQuery(query string) bool {
+	if s.capacity <= 0 || s.conservative || len(query) > maxQueryBytes {
+		return false
+	}
+	if s.entries[query] != nil {
+		// A previous Parse has already checked the statement boundary.
+		return true
+	}
+	q := strings.TrimSuffix(strings.Trim(query, sqlSpace), ";")
+	if strings.Contains(q, ";") {
+		return false
+	}
+	for {
+		q = strings.TrimLeft(q, sqlSpace+"(")
+		switch {
+		case strings.HasPrefix(q, "--"):
+			i := strings.IndexAny(q, "\r\n")
+			if i < 0 {
+				return false
+			}
+			q = q[i+1:]
+		case strings.HasPrefix(q, "/*"):
+			_, tail, ok := strings.Cut(q, "*/")
+			if !ok {
+				return false
+			}
+			q = tail
+		default:
+			word, _ := sqlWord(q)
+			switch word {
+			case "select", "with", "values", "table", "insert", "update", "delete", "merge":
+				return !strings.Contains(strings.ToLower(query), "pg_prepared_statements")
+			}
+			return false
+		}
+	}
+}
+
+// CommandComplete only says SET or RESET. Preserve names for a small list
+// of execution settings, including the planner choice made on each Bind.
+// For a script the tag cannot be attributed to a single setting.
+func keepPlansOnSet(query string) bool {
+	q := strings.TrimSuffix(strings.Trim(query, sqlSpace), ";")
+	if strings.Contains(q, ";") {
+		return false
+	}
+	first, q := sqlWord(q)
+	if first != "set" && first != "reset" {
+		return false
+	}
+	word, q := sqlWord(strings.TrimLeft(q, sqlSpace))
+	if word == "local" || word == "session" {
+		word, _ = sqlWord(strings.TrimLeft(q, sqlSpace))
+	}
+	return executionSetting(word)
+}
+
+func executionSetting(name string) bool {
+	switch name {
+	case "plan_cache_mode", "statement_timeout", "lock_timeout", "transaction_timeout",
+		"idle_in_transaction_session_timeout", "idle_session_timeout", "application_name":
+		return true
+	}
+	return false
+}
+
+// A direct call to set_config reports only its enclosing command tag.
+// Only exempt a complete literal first argument. A parameter, expression
+// or ambiguous match costs a fresh Parse.
+func setsConfig(query string) bool {
+	if !strings.Contains(query, "_") {
+		return false
+	}
+	q := strings.ToLower(query)
+	for {
+		_, rest, found := strings.Cut(q, "set_config")
+		if !found {
+			return false
+		}
+		q = rest
+		args, ok := strings.CutPrefix(strings.TrimLeft(rest, sqlSpace), "(")
+		if !ok {
+			return true
+		}
+		key, _, ok := strings.Cut(args, ",")
+		key = strings.Trim(key, sqlSpace)
+		if !ok || len(key) < 2 || key[0] != '\'' || key[len(key)-1] != '\'' || !executionSetting(key[1:len(key)-1]) {
+			return true
+		}
+	}
+}
+
+// PostgreSQL revalidates a name using its original parameter OIDs. An
+// assignment cast can succeed with a different meaning. An unchanged
+// search_path can also acquire an earlier object. The conservative
+// policy requires explicit stable casts and qualified object names.
 func stableSQL(query string) bool {
 	if strings.Contains(query, "--") || strings.Contains(query, "/*") {
 		return false

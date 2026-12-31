@@ -9,6 +9,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/goloop/pgc/internal/pgwire"
@@ -18,6 +19,9 @@ import (
 // It is safe to share between goroutines.
 type Connector struct {
 	cfg Config
+	// Physical sessions never share plans. A generation change lets them
+	// observe DDL completed through this connector without another query.
+	schema atomic.Uint64
 }
 
 var _ driver.Connector = (*Connector)(nil)
@@ -57,7 +61,17 @@ func (c *Connector) Connect(ctx context.Context) (driver.Conn, error) {
 	if c.cfg.ProxyMode {
 		capacity = -1
 	}
-	return &Conn{wire: wire, strict: c.cfg.StrictReset, cache: statementCache{capacity: capacity}}, nil
+	return &Conn{
+		wire:   wire,
+		strict: c.cfg.StrictReset,
+		cache: statementCache{
+			capacity:         capacity,
+			conservative:     c.cfg.ConservativePlans,
+			integerDatetimes: wire.Parameter("integer_datetimes") == "on",
+			schema:           &c.schema,
+			generation:       c.schema.Load(),
+		},
+	}, nil
 }
 
 func (c *Connector) open(ctx context.Context) (*pgwire.Conn, error) {

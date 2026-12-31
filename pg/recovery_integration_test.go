@@ -23,15 +23,15 @@ func serverFailure(t *testing.T, err error, code string) {
 func TestIntegrationMissingStatement(t *testing.T) {
 	ctx := t.Context()
 	c := session(t, database(t))
+	run(t, c, "CREATE FUNCTION pg_temp.forget_plan() RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE 'DEALLOCATE ALL'; END $$")
 	const q = "SELECT $1::int+5"
 	stmt, err := c.PrepareContext(ctx, q)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stmt.Close()
-	// Only DO reaches the client. This simulates a server-side removal
-	// without a visible DEALLOCATE tag.
-	const drop = "DO $$ BEGIN EXECUTE 'DEALLOCATE '||(SELECT name FROM pg_prepared_statements WHERE name LIKE 'pgc\\_%'); END $$"
+	// A function can remove the name without a visible DEALLOCATE tag.
+	const drop = "SELECT pg_temp.forget_plan(); SELECT 1"
 	run(t, c, drop)
 	var v int
 	if err := stmt.QueryRowContext(ctx, 1).Scan(&v); err != nil || v != 6 {
@@ -68,20 +68,22 @@ func TestIntegrationMissingNameDuringExecute(t *testing.T) {
 	c := session(t, database(t))
 	run(t, c, "CREATE TEMP TABLE events (id int); CREATE TEMP SEQUENCE visits")
 	run(t, c, "CREATE FUNCTION pg_temp.reject_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('visits'); EXECUTE 'EXECUTE missing_nested_plan'; RETURN NEW; END $$")
+	// Install the trigger before warming the plan. Creating it later
+	// would invalidate the very name this test needs to exercise.
+	run(t, c, "CREATE TRIGGER reject_event BEFORE INSERT ON events FOR EACH ROW WHEN (NEW.id = 2) EXECUTE FUNCTION pg_temp.reject_event()")
 	const q = "INSERT INTO pg_temp.events VALUES ($1::int)"
 	run(t, c, q, 1)
 	if got := plans(t, c); !reflect.DeepEqual(got, []string{q}) {
 		t.Fatal(got)
 	}
-	run(t, c, "CREATE TRIGGER reject_event BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION pg_temp.reject_event()")
 	_, err := c.ExecContext(ctx, q, 2)
 	serverFailure(t, err, "26000")
 	var n int
 	if err := c.QueryRowContext(ctx, "SELECT last_value FROM visits").Scan(&n); err != nil || n != 1 {
 		t.Fatal("unexpected trigger executions", n, err)
 	}
-	if got := plans(t, c); len(got) > 0 {
-		t.Fatal(got)
+	if got := plans(t, c); !reflect.DeepEqual(got, []string{"SELECT last_value FROM visits"}) {
+		t.Fatal("failed insert retained", got)
 	}
 }
 

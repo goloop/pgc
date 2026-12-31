@@ -5,17 +5,32 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/goloop/pgc/internal/pgtype"
 	"github.com/goloop/pgc/internal/pgwire"
 )
 
-// Type-dependent inputs need a fresh description. A named statement can
-// keep its original parameter types even when a column changes under it.
-// Keep the same extended query cycle open through conversion and Bind.
-func (c *Conn) typed(ctx context.Context, query string, args []driver.NamedValue) (_ *pgwire.Stream, err error) {
-	binding, err := c.wire.DescribeForBind(ctx, query)
+// An execution owns the parameter values across a possible re-prepare.
+// Reuse their bytes only if a fresh Parse inferred the same input types.
+type execution struct {
+	args    []driver.NamedValue
+	typed   bool
+	binding bool
+	ids     []uint32
+	params  parameters
+}
+
+func (call *execution) run(ctx context.Context, c *Conn, query string, plan *cacheEntry) (_ *pgwire.Stream, err error) {
+	if !call.typed {
+		call.binding = true
+		return c.wire.Execute(ctx, &plan.Plan, query, call.params.values)
+	}
+	call.binding = false
+	known := plan.Statement != nil
+	binding, err := c.wire.BindPlan(ctx, &plan.Plan, query)
 	if err != nil {
 		return nil, err
 	}
@@ -25,27 +40,34 @@ func (c *Conn) typed(ctx context.Context, query string, args []driver.NamedValue
 		}
 	}()
 	ids := binding.Statement().ParamOIDs
-	if len(args) != len(ids) {
-		return nil, fmt.Errorf("pg: expected %d arguments, got %d", len(ids), len(args))
+	if len(call.args) != len(ids) {
+		return nil, fmt.Errorf("pg: expected %d arguments, got %d", len(ids), len(call.args))
 	}
-	var missing []uint32
-	for i, id := range ids {
-		if pgtype.NeedsType(id, args[i].Value) {
-			missing = append(missing, id)
+	if !slices.Equal(call.ids, ids) {
+		var missing []uint32
+		for i, id := range ids {
+			if pgtype.NeedsType(id, call.args[i].Value) && plan.custom[id].OID == 0 {
+				missing = append(missing, id)
+			}
 		}
-	}
-	var custom map[uint32]pgtype.Type
-	if len(missing) > 0 {
-		custom, err = lookupTypes(binding, missing)
+		if len(missing) > 0 {
+			resolved, err := lookupTypes(binding, missing)
+			if err != nil {
+				return nil, err
+			}
+			if plan.custom == nil {
+				plan.custom = resolved
+			} else {
+				maps.Copy(plan.custom, resolved)
+			}
+		}
+		call.params, err = call.encode(ids, plan.custom, known)
 		if err != nil {
 			return nil, err
 		}
+		call.ids = ids
 	}
-	params, err := encode(args, ids, custom)
-	if err != nil {
-		return nil, err
-	}
-	if params.nulls {
+	if call.params.nulls {
 		// array_nulls is not reported by ParameterStatus. A SET LOCAL,
 		// set_config or backend switch can change it between statements.
 		enabled := false
@@ -60,7 +82,11 @@ func (c *Conn) typed(ctx context.Context, query string, args []driver.NamedValue
 			return nil, errors.New("pg: a slice with NULL elements requires array_nulls=on")
 		}
 	}
-	return binding.Execute(params.values, params.formats, resultFormats(binding.Statement().Columns))
+	if !known {
+		plan.Formats = c.cache.resultFormats(binding.Statement().Columns)
+	}
+	call.binding = true
+	return binding.Execute(call.params.values, call.params.formats, plan.Formats)
 }
 
 type parameters struct {
@@ -69,9 +95,10 @@ type parameters struct {
 	nulls   bool
 }
 
-func encode(args []driver.NamedValue, ids []uint32, custom map[uint32]pgtype.Type) (parameters, error) {
-	params := parameters{values: make([][]byte, len(args))}
-	for i, arg := range args {
+func (call *execution) encode(ids []uint32, custom map[uint32]pgtype.Type, known bool) (parameters, error) {
+	params := parameters{values: make([][]byte, len(call.args))}
+	copied := false
+	for i, arg := range call.args {
 		if arg.Name != "" {
 			return parameters{}, errors.New("pg: use positional parameters")
 		}
@@ -82,13 +109,27 @@ func encode(args []driver.NamedValue, ids []uint32, custom map[uint32]pgtype.Typ
 				typ = pgtype.Lookup(ids[i])
 			}
 		}
+		if known && typ.Element != 0 {
+			items, err := pgtype.ArrayValues(arg.Value)
+			if err != nil {
+				return parameters{}, fmt.Errorf("pg: argument $%d: %w", i+1, err)
+			}
+			if items != nil {
+				if !copied {
+					call.args = slices.Clone(call.args)
+					copied = true
+				}
+				arg.Value = items
+				call.args[i] = arg
+			}
+		}
 		p, err := typ.EncodeParameter(arg.Value)
 		if err != nil {
 			return parameters{}, fmt.Errorf("pg: argument $%d: %w", i+1, err)
 		}
 		if p.Binary {
 			if params.formats == nil {
-				params.formats = make([]int16, len(args))
+				params.formats = make([]int16, len(call.args))
 			}
 			params.formats[i] = 1
 		}

@@ -7,28 +7,43 @@ import (
 	"slices"
 )
 
-// Binding owns a freshly described unnamed statement until Execute or
-// Close. Keeping Sync pending keeps the backend and the relation locks
-// acquired by Parse through parameter conversion and Bind.
+// Binding owns an exchange until Execute or Close. Keeping Sync pending
+// holds the backend and the relation locks acquired by a fresh Parse
+// through parameter conversion and Bind.
 type Binding struct {
 	x     *exchange
 	parse writeBuf
-	st    *Statement
+	plan  *Plan
 }
 
 // DescribeForBind asks the server to infer the current types, without
 // ending the extended query cycle. The caller must close the binding.
 func (c *Conn) DescribeForBind(ctx context.Context, query string) (*Binding, error) {
-	parse, err := parseMessage("", query)
-	if err != nil {
-		return nil, err
+	return c.BindPlan(ctx, &Plan{}, query)
+}
+
+// BindPlan describes a new statement or reuses an existing name. A
+// known plan requires no messages before Bind unless Inspect is called.
+func (c *Conn) BindPlan(ctx context.Context, plan *Plan, query string) (*Binding, error) {
+	var parse writeBuf
+	var err error
+	if plan.Statement == nil {
+		parse, err = parseMessage(plan.Name, query)
+		if err != nil {
+			return nil, err
+		}
+	} else if plan.Name == "" {
+		return nil, errors.New("pgwire: cannot reuse an unnamed statement")
 	}
 	x, err := c.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
+	b := &Binding{x: x, parse: parse, plan: plan}
+	if plan.Statement != nil {
+		return b, nil
+	}
 	x.syncPending = true
-	b := &Binding{x: x, parse: parse}
 	if err := b.describe(); err != nil {
 		return nil, err
 	}
@@ -39,14 +54,14 @@ func (c *Conn) DescribeForBind(ctx context.Context, query string) (*Binding, err
 }
 
 // Statement returns the latest parameter and result descriptions.
-func (b *Binding) Statement() *Statement { return b.st }
+func (b *Binding) Statement() *Statement { return b.plan.Statement }
 
 func (b *Binding) describe() error {
 	x := b.x
 	if err := x.c.send('P', b.parse); err != nil {
 		return x.fail(err)
 	}
-	if err := x.c.send('D', []byte{'S', 0}); err != nil {
+	if err := x.c.send('D', target('S', b.plan.Name)); err != nil {
 		return x.fail(err)
 	}
 	if err := x.c.sendFlush('H', nil); err != nil {
@@ -59,21 +74,22 @@ func (b *Binding) description() error {
 	if err := b.x.expect('1'); err != nil {
 		return err
 	}
+	b.plan.Parsed = true
 	st, err := b.x.description(-1)
 	if err != nil {
 		return err
 	}
-	if b.st != nil && !slices.Equal(st.ParamOIDs, b.st.ParamOIDs) {
+	if old := b.Statement(); old != nil && !slices.Equal(st.ParamOIDs, old.ParamOIDs) {
 		return errors.New("pgwire: parameter types changed during lookup")
 	}
-	b.st = st
+	b.plan.Statement = st
 	return nil
 }
 
 // Inspect runs an internal read-only lookup on the same backend. Its
-// unnamed Parse replaces the application statement. Restore that statement
-// in the same batch and verify its inferred types before accepting values.
-// The row is only valid during visit.
+// unnamed Parse leaves a named statement alone. Restore an unnamed
+// application statement in the same batch and verify its inferred types
+// before accepting values. The row is only valid during visit.
 func (b *Binding) Inspect(query string, params [][]byte, visit func([][]byte) error) error {
 	x := b.x
 	parse, err := parseMessage("", query)
@@ -84,6 +100,7 @@ func (b *Binding) Inspect(query string, params [][]byte, visit func([][]byte) er
 	if err != nil {
 		return err
 	}
+	x.syncPending = true
 	if err := x.c.send('P', parse); err != nil {
 		return x.fail(err)
 	}
@@ -93,8 +110,12 @@ func (b *Binding) Inspect(query string, params [][]byte, visit func([][]byte) er
 	if err := x.c.send('E', executeAll); err != nil {
 		return x.fail(err)
 	}
-	if err := b.describe(); err != nil {
-		return err
+	if b.plan.Name == "" {
+		if err := b.describe(); err != nil {
+			return err
+		}
+	} else if err := x.c.sendFlush('H', nil); err != nil {
+		return x.fail(err)
 	}
 	if err := x.expect('1'); err != nil {
 		return err
@@ -127,8 +148,10 @@ func (b *Binding) Inspect(query string, params [][]byte, visit func([][]byte) er
 			visitErr = visit(row)
 		}
 	}
-	if err := b.description(); err != nil {
-		return err
+	if b.plan.Name == "" {
+		if err := b.description(); err != nil {
+			return err
+		}
 	}
 	return visitErr
 }
@@ -136,10 +159,10 @@ func (b *Binding) Inspect(query string, params [][]byte, visit func([][]byte) er
 // Execute binds the values and transfers ownership to the returned stream.
 func (b *Binding) Execute(params [][]byte, inputs, formats []int16) (*Stream, error) {
 	x := b.x
-	if len(params) != len(b.st.ParamOIDs) || len(formats) != 0 && len(formats) != len(b.st.Columns) {
+	if len(params) != len(b.Statement().ParamOIDs) || len(formats) != 0 && len(formats) != len(b.Statement().Columns) {
 		return nil, errors.New("pgwire: inconsistent binding")
 	}
-	bind, err := bindTo(x.c.out[:0], "", params, inputs, formats)
+	bind, err := bindTo(x.c.out[:0], b.plan.Name, params, inputs, formats)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +170,8 @@ func (b *Binding) Execute(params [][]byte, inputs, formats []int16) (*Stream, er
 		return nil, err
 	}
 	b.x = nil
-	return x.bindExecute(&Plan{Statement: b.st, Formats: formats}, bind, len(params), false)
+	b.plan.Formats = formats
+	return x.bindExecute(b.plan, bind, len(params), false)
 }
 
 // Close synchronizes after a conversion or lookup error. It has no effect
@@ -158,6 +182,9 @@ func (b *Binding) Close() error {
 		return nil
 	}
 	b.x = nil
+	if !x.syncPending {
+		return x.finish(nil)
+	}
 	if err := x.boundDrain(); err != nil {
 		return x.fail(err)
 	}

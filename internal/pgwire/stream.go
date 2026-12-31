@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Simple queries repeat the description/rows/command cycle. Extended
@@ -31,6 +32,7 @@ type Stream struct {
 	formats     []int16
 	discarded   bool
 	deallocated bool
+	changes     PlanChanges
 	mode        rowMode
 	copyOut     bool
 	inRows      bool
@@ -53,6 +55,42 @@ func (s *Stream) Discarded() bool { return s.discarded }
 // Deallocated reports a command that removed an unspecified prepared
 // statement or explicitly requested replanning.
 func (s *Stream) Deallocated() bool { return s.deallocated }
+
+// PlanChanges summarizes every command completed in a script, including
+// commands before a later error or an early Rows.Close.
+type PlanChanges struct {
+	Schema   bool // Definitions, privileges or code that can change them.
+	Settings bool // Session or transaction settings.
+	Boundary bool // Commit, rollback, rollback to savepoint or prepare.
+}
+
+func (s *Stream) PlanChanges() PlanChanges { return s.changes }
+
+func (s *Stream) commandComplete() {
+	switch s.tag {
+	case "DISCARD ALL", "DEALLOCATE ALL":
+		s.discarded = true
+	case "DEALLOCATE", "DISCARD PLANS":
+		s.deallocated = true
+	case "DISCARD TEMP", "SET", "RESET":
+		s.changes.Settings = true
+	case "COMMIT", "ROLLBACK", "PREPARE TRANSACTION":
+		s.changes.Boundary = true
+	default:
+		verb, _, _ := strings.Cut(s.tag, " ")
+		switch verb {
+		case "SELECT":
+			// SELECT INTO creates a relation without a RowDescription.
+			if !s.inRows {
+				s.changes.Schema = true
+			}
+		case "CREATE", "ALTER", "DROP", "TRUNCATE", "REINDEX", "CLUSTER",
+			"GRANT", "REVOKE", "REASSIGN", "REFRESH", "IMPORT", "SECURITY",
+			"COMMENT", "DO", "CALL", "COMMIT":
+			s.changes.Schema = true
+		}
+	}
+}
 
 // Columns describes the current result set. The returned slice is read-only.
 func (s *Stream) Columns() []Column { return s.columns }
@@ -238,12 +276,7 @@ func (s *Stream) advance() error {
 					return s.x.fail(errors.New("pgwire: malformed CommandComplete"))
 				}
 			}
-			switch s.tag {
-			case "DISCARD ALL", "DEALLOCATE ALL":
-				s.discarded = true
-			case "DEALLOCATE", "DISCARD PLANS":
-				s.deallocated = true
-			}
+			s.commandComplete()
 			s.completed, s.inRows = true, false
 			if s.phase == wantResult {
 				s.phase = wantPortalClose

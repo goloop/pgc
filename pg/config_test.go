@@ -102,6 +102,27 @@ func TestConnectionPolicy(t *testing.T) {
 	}
 }
 
+func TestPlanOptions(t *testing.T) {
+	cleanEnv(t)
+	for _, dsn := range []string{
+		"postgres://u@db/db?conservative_plans=true&plan_cache_mode=force_custom_plan",
+		"user=u conservative_plans=1 plan_cache_mode=force_custom_plan",
+	} {
+		cfg, err := ParseConfig(dsn)
+		if err != nil || !cfg.ConservativePlans || cfg.StatementCacheCapacity != 128 ||
+			len(cfg.RuntimeParams) != 2 || cfg.RuntimeParams["plan_cache_mode"] != "force_custom_plan" {
+			t.Fatal(cfg, err)
+		}
+	}
+	cfg, err := ParseConfig("user=u")
+	if err != nil || cfg.ConservativePlans || cfg.RuntimeParams["plan_cache_mode"] != "" {
+		t.Fatal(cfg, err)
+	}
+	if _, err := ParseConfig("user=u conservative_plans=maybe"); err == nil {
+		t.Fatal("invalid policy")
+	}
+}
+
 func TestInvalidConfigHidesSecrets(t *testing.T) {
 	cleanEnv(t)
 	for _, s := range []string{

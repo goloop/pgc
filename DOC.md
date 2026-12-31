@@ -218,11 +218,12 @@ Argument-free SQL can contain a script. Use `rows.NextResultSet()` for
 each subsequent row-producing statement. A statement with arguments or a
 prepared statement contains one SQL command and uses positional parameters
 (`$1`, `$2`, ...). For ordinary scalars the driver sends the statement
-and values in one round trip. When encoding depends on the parameter type,
-as for byte slices, arrays and times, the driver asks the server for the
-current types on each execution. It keeps the same server transaction
-open through Bind. A database-local array or domain can require a catalog
-lookup. The driver checks the parameter types again after that lookup.
+and values in one round trip. For byte slices, arrays and times, a new
+statement needs a separate description before encoding. The driver holds
+the same server transaction open through Bind. A cached statement reuses
+the parameter types, so these values usually need just one round trip too.
+A database-local array or domain can require a catalog lookup on first
+use. The check for NULL elements described below still applies.
 
 ```go
 rows, err := db.QueryContext(ctx,
@@ -360,24 +361,82 @@ for SQL and metadata. SQL over 64 KiB runs unnamed. Set
 `Config.StatementCacheCapacity` selects the default and a negative value
 disables caching.
 
-The cache accepts a conservative subset of scalar queries with stable,
-explicit parameter casts and qualified object names. For example,
-`SELECT $1::bigint, $2::pg_catalog.text` can reuse a plan. An inferred
-column type, an unqualified type such as `text`, or a function overload
-can change between calls. The driver parses those statements afresh.
-An ordinary scalar execution still takes one exchange. A cached execution
-uses Bind, Execute and Sync. With a known result description, the driver
-can request binary results for boolean, smallint, integer, bigint, oid
-and bytea. The scan types above apply in either format.
+The default policy keeps individual statements, including `WITH` queries,
+unqualified names and parameters whose types PostgreSQL infers. For
+example, `SELECT created_at FROM orders WHERE id = $1` can reuse the same
+name. Single queries without arguments can use the cache too. Scripts,
+session commands and inspections of `pg_prepared_statements` without
+arguments use the simple protocol. Reserve names starting with `pgc_` for
+the driver. A `*sql.Stmt` remains usable after eviction or reset.
 
-A change to the result of `SELECT *` can invalidate a plan. The driver
-evicts it and returns the server error. It can prepare again once outside
-a transaction when the server confirms during Bind that the stored name
-is missing and no execution started. It never replays an operation in a
-transaction. Roll back the transaction or return to a savepoint before
-deciding whether to retry. A `*sql.Stmt` remains usable after eviction or
-reset. Reserve statement names beginning with `pgc_` for the driver.
-`DEALLOCATE ALL` and `DISCARD ALL` also clear the local cache.
+A hit normally sends Bind, Execute and Sync. For known result columns,
+the driver can request binary boolean, smallint, integer, bigint, oid,
+bytea, date, timestamp and timestamptz. The Scan values above apply to
+both formats, including UTC times and the strings for infinity.
+
+Each name is eligible for reuse for one minute from Parse. A hit never
+extends that interval. The next use after expiry parses the SQL afresh.
+An idle session can still hold expired names. Size the pool and cache
+together. For example, 200 connections with 128 distinct joins each
+used about 800 MiB of server memory for the statements and their generic
+plans in one measurement. Actual memory depends on the SQL.
+
+#### Changing a live schema
+
+**Use `conservative_plans=true` or `Config.ConservativePlans = true` if
+other sessions change input types while applications are running.** This
+restores the earlier policy. Only a limited set of scalar statements with
+explicit stable casts and qualified relations can reuse a name. Each
+type-dependent input gets a fresh description. To avoid all named plans,
+use `statement_cache_capacity=0`.
+
+The default has a window for changes made outside the pool. PostgreSQL
+can revalidate a statement while keeping the original parameter types.
+For example, changing a column from `timestamp` to `timestamptz` can
+silently store a different instant. Creating a table earlier in an
+unchanged `search_path` can leave reads and writes on the old table.
+This can continue until the driver parses the statement again. Use
+qualified names and explicit parameter types where possible. Use
+`CURRENT_TIMESTAMP` for the current time. A literal such as
+`TIMESTAMP 'now'` can keep the value it had at Parse.
+
+The driver invalidates plans after local DDL, changes such as
+`SET search_path` and rollback of those changes. `DEALLOCATE ALL` and
+`DISCARD ALL` clear the cache. Connections sharing a connector also
+invalidate plans before reuse after observed schema changes or a confirmed
+result change. This signal cannot reach other pools or prevent a query
+already in flight. Changes hidden inside functions may be invisible.
+
+If a result changes, for example after `ADD COLUMN` with `SELECT *`,
+PostgreSQL can reject Bind with SQLSTATE 0A000. Outside a transaction the
+driver tries a fresh Parse once for a confirmed missing name (26000) or a
+confirmed result change before execution with known built-in input types.
+A domain check can already have run during Bind. The driver surfaces the
+result-change error for such an input.
+
+Inside a transaction the driver never retries. Roll back the transaction
+or return to a savepoint before deciding whether to retry. During a
+rolling deployment, use explicit result columns and keep old and new
+schemas compatible. If that is impossible, disable named plans before
+the change or drain the old pool.
+
+#### Choosing a plan
+
+PostgreSQL controls `plan_cache_mode`. In `auto` mode it normally tries
+five custom plans for a parameterized statement before comparing their
+estimated cost with a generic plan. A generic plan can perform poorly for
+skewed values or miss a partial index. Check `generic_plans` and
+`custom_plans` in `pg_prepared_statements` on the same connection.
+
+To choose a custom plan for one transaction, run
+`SET LOCAL plan_cache_mode = force_custom_plan` through the same
+`*sql.Tx` before the query. For a whole pool, set
+`plan_cache_mode=force_custom_plan` in the connection string or set
+`Config.RuntimeParams["plan_cache_mode"]`. The driver leaves the server
+setting alone by default. A custom plan still uses the original parameter
+types.
+
+#### Transaction pooling
 
 For a proxy that assigns a server connection per transaction, enable
 `proxy_mode=true` or `Config.ProxyMode`. The driver uses unnamed statements
