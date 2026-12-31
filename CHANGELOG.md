@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-31
+
+### Fixed
+- Accept a bare table name in `embed` when another schema has a table of the
+  same name, as `queue.jobs` beside `public.jobs`. The table whose columns the
+  query returns is used. Such a name also no longer widens the warning about
+  columns an outer join can turn NULL.
+
 ## [1.3.0] - 2026-12-31
 
 ### Added
