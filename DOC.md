@@ -481,7 +481,9 @@ the stream and must unblock a stalled Read or Write on cancellation.
 `connector.NewListener("orders", "stock")` opens a dedicated session
 outside the pool and returns after LISTEN succeeds. Defer `listener.Close()`.
 Each call to `listener.Receive(ctx)` waits for a `pg.Notification`.
-Cancelling that context stops only the current wait. Use a parameterized
+Cancelling that context stops only the current wait.
+`NewListenerContext(ctx, ...)` also lets a context stop the first
+connection. Later it has no effect on the listener. Use a parameterized
 `SELECT pg_notify($1, $2)` to publish. In a transaction, delivery follows
 commit.
 

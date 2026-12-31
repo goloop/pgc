@@ -52,10 +52,15 @@ func TestIntegrationListener(t *testing.T) {
 	c, name := listenerConnector(t)
 	db := database(t)
 	a, b := name+"\" x", name+"_b"
-	l, err := c.NewListener(a, b)
+	start, cancelStart := context.WithCancel(t.Context())
+	defer cancelStart()
+	l, err := c.NewListenerContext(start, a, b)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// From here on the start context must not reach the listener, not even
+	// when it reconnects below.
+	cancelStart()
 	defer l.Close()
 	tx, err := db.BeginTx(t.Context(), nil)
 	if err != nil {

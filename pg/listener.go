@@ -45,7 +45,14 @@ type Listener struct {
 // NewListener establishes all subscriptions before returning. Channel
 // names are literal identifiers. Use a direct session for notifications.
 func (c *Connector) NewListener(channels ...string) (*Listener, error) {
-	return c.newListener(context.Background(), channels)
+	return c.NewListenerContext(context.Background(), channels...)
+}
+
+// NewListenerContext is NewListener with a context that bounds the first
+// connection and subscription. Once it returns, cancelling the context
+// has no effect and only Close stops the listener.
+func (c *Connector) NewListenerContext(ctx context.Context, channels ...string) (*Listener, error) {
+	return c.newListener(ctx, channels)
 }
 
 // Listen uses a dedicated session and calls wake after first subscribing,
@@ -96,7 +103,7 @@ func listenScript(channels []string) (string, error) {
 	return b.String(), nil
 }
 
-func (c *Connector) newListener(parent context.Context, channels []string) (*Listener, error) {
+func (c *Connector) newListener(start context.Context, channels []string) (*Listener, error) {
 	if c.cfg.ProxyMode {
 		return nil, errors.New("pg: LISTEN requires a session connection")
 	}
@@ -104,13 +111,13 @@ func (c *Connector) newListener(parent context.Context, channels []string) (*Lis
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(parent)
-	l := &Listener{cancel: cancel, done: make(chan struct{}), ready: make(chan struct{}, 1)}
-	wire, err := l.subscribe(ctx, c, script, false)
+	l := &Listener{done: make(chan struct{}), ready: make(chan struct{}, 1)}
+	wire, err := l.subscribe(start, c, script, false)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(start))
+	l.cancel = cancel
 	go l.run(ctx, c, script, wire)
 	return l, nil
 }

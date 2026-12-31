@@ -3,8 +3,10 @@ package pg
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestListenerLimits(t *testing.T) {
@@ -51,5 +53,28 @@ func TestListenScript(t *testing.T) {
 	}
 	if err := c.Listen(t.Context(), "q", nil); err == nil {
 		t.Fatal("nil callback")
+	}
+}
+
+func TestNewListenerContextStopsStartup(t *testing.T) {
+	// The server accepts the connection and never answers.
+	srv, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	addr := srv.Addr().(*net.TCPAddr)
+	c, err := NewConnector(Config{Host: "127.0.0.1", Port: uint16(addr.Port), User: "sample", SSLMode: "disable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, err := c.NewListenerContext(ctx, "q"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatal("startup ignored the context for", took)
 	}
 }
